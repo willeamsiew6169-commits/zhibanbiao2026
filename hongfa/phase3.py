@@ -5,11 +5,12 @@ import secrets
 from datetime import datetime, date, timedelta
 from functools import wraps
 from zoneinfo import ZoneInfo
-from flask import request, redirect, url_for, abort, session
+from flask import request, redirect, url_for, abort, session, flash
 from psycopg2.extras import RealDictCursor
 from db import db_query, get_conn
 from attendance_service import find_volunteer, verify_pin_for_volunteer
 from .qr_signing import valid_qr
+from .today import checkin_status, load_event_attendance
 
 TZ = ZoneInfo('Asia/Kuala_Lumpur')
 
@@ -36,8 +37,7 @@ def register_phase3(bp, actor, render, csrf_token, valid_csrf):
         return row
 
     def check_qr(e, token):
-        return (e['status']=='published' and e['location_id'] and not e['closed_at']
-                and e['event_date']==datetime.now(TZ).date() and valid_qr(e,token))
+        return not checkin_status(e, datetime.now(TZ).date()) and valid_qr(e,token)
 
     def volunteer_id_from_form():
         """CHE 包含纯义工 8xx；STW 仍使用 STW-数字。"""
@@ -157,18 +157,20 @@ def register_phase3(bp, actor, render, csrf_token, valid_csrf):
           <button class="hf-submit" type="submit">{{ '✅ 确认签到' if zh else '✅ Confirm check-in' }}</button>
           </div></form>{% endif %}</div>''',e=e,error=error,token=(request.args.get('token') if request.method=='GET' else request.form.get('token','')),receipt=receipt,guest_token=guest_token,csrf=csrf_token(),identity_ui=identity_ui('join'))
 
-    def _insert_attendance(e,person_key,vid,name,phone,token_hash,token=None,operator=None,receipt=None):
+    def _insert_attendance(e,person_key,vid,name,phone,token_hash,token=None,operator=None,receipt=None,teams=None):
         # 数据库唯一索引 + 人员键事务锁，避免并发重复；日期跨活动检查在同一事务中。
         try:
             with get_conn() as conn:
                 with conn.cursor(cursor_factory=RealDictCursor) as cur:
                     cur.execute('SELECT pg_advisory_xact_lock(hashtextextended(%s,0))',(person_key,))
-                    cur.execute('SELECT id,event_date,location_id,status,closed_at FROM hongfa_events WHERE id=%s FOR UPDATE',(e['id'],))
+                    cur.execute('SELECT id,team_id,event_date,location_id,status,closed_at FROM hongfa_events WHERE id=%s FOR UPDATE',(e['id'],))
                     locked=cur.fetchone()
-                    if not locked or locked['status']!='published' or locked['closed_at'] or not locked['location_id'] or locked['event_date']!=datetime.now(TZ).date() or (operator is None and not valid_qr(locked,token)):
+                    if not locked or checkin_status(locked, datetime.now(TZ).date()) or (operator is None and not valid_qr(locked,token)):
                         return '签到已关闭或二维码无效，请重新进入。'
+                    if teams is not None and locked['team_id'] not in teams:
+                        return '您没有此组的签到权限。'
                     cur.execute('''SELECT 1 FROM hongfa_attendance a JOIN hongfa_events ev ON ev.id=a.event_id
-                      WHERE a.person_key=%s AND ev.event_date=%s LIMIT 1''',(person_key,e['event_date']))
+                      WHERE a.person_key=%s AND ev.event_date=%s LIMIT 1''',(person_key,locked['event_date']))
                     if cur.fetchone(): return '今天已经有弘法签到记录，不能重复签到。'
                     cur.execute('''INSERT INTO hongfa_attendance(event_id,person_key,volunteer_id,guest_name,guest_phone,guest_checkout_hash)
                       VALUES (%s,%s,%s,%s,%s,%s) RETURNING id,check_in_at''',(e['id'],person_key,vid,name,phone,token_hash))
@@ -182,11 +184,47 @@ def register_phase3(bp, actor, render, csrf_token, valid_csrf):
             if getattr(ex,'pgcode',None)=='23505': return '该人员已经签到，请勿重复。'
             raise
 
+    @bp.post('/attendance/<int:event_id>/mine')
+    @guard
+    def manager_attendance(who, event_id):
+        e = event(event_id, who, leader=True)
+        if e['team_id'] not in who['leader_team_ids']:
+            abort(403)
+        if checkin_status(e, datetime.now(TZ).date()):
+            abort(409)
+        vid = who['id']
+        volunteer = find_volunteer(vid)
+        if (not volunteer or str(volunteer.get('编号', '')).strip().upper() != vid.upper()
+                or volunteer.get('状态') not in ('在册', '', None)):
+            abort(403)
+        action = request.form.get('action')
+        person_key = 'v:' + vid.upper()
+        if action == 'in':
+            message = _insert_attendance(e, person_key, vid, None, None, None,
+                                         operator=vid, teams=who['leader_team_ids'])
+            message = message or '已签到。'
+        elif action == 'out':
+            with get_conn() as conn, conn.cursor(cursor_factory=RealDictCursor) as cur:
+                cur.execute('SELECT * FROM hongfa_events WHERE id=%s FOR UPDATE', (event_id,))
+                locked = cur.fetchone()
+                if not locked or checkin_status(locked, datetime.now(TZ).date()):
+                    abort(409)
+                if locked['team_id'] not in who['leader_team_ids']:
+                    abort(403)
+                cur.execute("""UPDATE hongfa_attendance SET check_out_at=now(),checkout_method='self'
+                    WHERE event_id=%s AND person_key=%s AND check_out_at IS NULL RETURNING id""",
+                    (event_id, person_key))
+                message = '已记录实际签退时间。' if cur.fetchone() else '没有可签退的记录。'
+        else:
+            abort(400)
+        flash(message, 'hongfa_today')
+        return redirect(url_for('hongfa.dashboard'))
+
     @bp.route('/attendance/<int:event_id>/leader-checkin',methods=['GET','POST'])
     @guard
     def leader_checkin(who,event_id):
         e=event(event_id,who,leader=True)
-        if e['status']!='published' or e['closed_at'] or not e['location_id'] or e['event_date']!=datetime.now(TZ).date():
+        if checkin_status(e, datetime.now(TZ).date()):
             abort(409)
         error=''; candidate=None; receipt={}
         if request.method=='POST':
@@ -297,13 +335,10 @@ def register_phase3(bp, actor, render, csrf_token, valid_csrf):
     @guard
     def event_attendance(who,event_id):
         e=event(event_id,who)
-        rows=db_query('''SELECT volunteer_id,guest_name,guest_phone,check_in_at,check_out_at,checkout_method,
-          ROUND(EXTRACT(EPOCH FROM (COALESCE(check_out_at,now())-check_in_at))/3600.0,2) AS hours,
-          (SELECT operator_id FROM hongfa_checkin_audit h WHERE h.attendance_id=hongfa_attendance.id) AS checkin_operator
-          FROM hongfa_attendance WHERE event_id=%s ORDER BY check_in_at''',(event_id,),fetchall=True) or []
+        rows=load_event_attendance(event_id)
         return page('''<div class="card"><h2>👥 {{e.team_name}}｜{{e.event_date}}</h2>
           <p>实际出席 {{rows|length}} 人</p>
-          {% for a in rows %}<p>{{a.volunteer_id or a.guest_name}}｜{{a.check_in_at}} → {{a.check_out_at or '未签退'}}{% if a.checkin_operator %}｜负责人代签到：{{a.checkin_operator}}{% endif %}
+          {% for a in rows %}<p>{{a.volunteer_id or a.guest_name}}｜{{a.check_in_at}} → {{a.check_out_at or '未签退'}}{% if a.checkin_operator %}｜{{'负责人本人签到' if a.checkin_operator==a.volunteer_id else '负责人代签到：' ~ a.checkin_operator}}{% endif %}
           {% if a.check_out_at %}｜{{a.hours}} 小时{% endif %}</p>{% else %}<p>暂无签到。</p>{% endfor %}
           {% if e.team_id in who.team_ids and e.status=='published' and not e.closed_at and e.event_date == today %}
           <form method="post" action="{{url_for('hongfa.close_event',event_id=e.id)}}" onsubmit="return confirm('确定结束活动？未签退人员将以当前实际时间签退。')">
@@ -317,15 +352,17 @@ def register_phase3(bp, actor, render, csrf_token, valid_csrf):
     @guard
     def close_event(who,event_id):
         e=event(event_id,who,leader=True)
-        if e['event_date'] != datetime.now(TZ).date(): abort(409)
+        if checkin_status(e, datetime.now(TZ).date()): abort(409)
         with get_conn() as conn:
-            with conn.cursor() as cur:
+            with conn.cursor(cursor_factory=RealDictCursor) as cur:
                 cur.execute('''UPDATE hongfa_events SET closed_at=now(),closed_by=%s,code_hash=NULL,
-                  code_valid_from=NULL,code_valid_until=NULL WHERE id=%s AND status='published' AND closed_at IS NULL RETURNING closed_at''',(who['id'],event_id))
+                  code_valid_from=NULL,code_valid_until=NULL WHERE id=%s AND status='published'
+                  AND closed_at IS NULL AND location_id IS NOT NULL AND event_date=%s AND team_id=ANY(%s)
+                  RETURNING closed_at''',(who['id'],event_id,datetime.now(TZ).date(),who['team_ids']))
                 row=cur.fetchone()
                 if row:
                     cur.execute('''UPDATE hongfa_attendance SET check_out_at=%s,checkout_method='leader_close'
-                      WHERE event_id=%s AND check_out_at IS NULL''',(row[0],event_id))
+                      WHERE event_id=%s AND check_out_at IS NULL''',(row['closed_at'],event_id))
         return redirect(url_for('hongfa.event_attendance',event_id=event_id))
 
     @bp.route('/attendance/<int:event_id>/reopen',methods=['POST'])

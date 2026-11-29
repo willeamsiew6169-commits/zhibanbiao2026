@@ -102,8 +102,8 @@ class FakeDatabase:
             self.row = {'id': 41}
         if 'from volunteer_schedule_signups where id = %s for update' in sql:
             self.row = self.signup()
-        if sql.startswith('select id,event_date,location_id,status,closed_at from hongfa_events'):
-            self.row = {'id': 1, 'event_date': datetime.now(timezone(timedelta(hours=8))).date(),
+        if sql.startswith('select id,team_id,event_date,location_id,status,closed_at from hongfa_events'):
+            self.row = {'id': 1, 'team_id': 1, 'event_date': datetime.now(timezone(timedelta(hours=8))).date(),
                         'location_id': 1, 'status': 'published', 'closed_at': None}
         if sql.startswith('insert into hongfa_attendance'):
             self.row = {'id': 51, 'check_in_at': datetime(2026, 11, 25, 4, 17, 32, tzinfo=timezone.utc)}
@@ -175,6 +175,7 @@ def build_app(db):
                 'volunteer_prebook', 'volunteer_signup_login', '_volunteer_form_identity'},
                dependencies)
     load_parts('hongfa/routes.py', {'BASE', 'render'}, dependencies)
+    load_parts('hongfa/today.py', {'checkin_status', 'load_event_attendance'}, dependencies)
     load_parts('hongfa/phase3.py', {'register_phase3'}, dependencies)
     hongfa = Blueprint('hongfa', __name__, url_prefix='/hongfa')
     dependencies['register_phase3'](hongfa, lambda: {'id': 1, 'team_ids': [1]}, dependencies['render'],

@@ -89,6 +89,16 @@ def get_today_records(limit: int | None = None) -> list[dict]:
         return out[-limit:]
     return out
 
+def load_today_attendance_list():
+    return db_query("""
+        select id, volunteer_id, name, role, start_time, end_time
+        from attendance
+        where date=%s
+        order by case when end_time is null or end_time='' then 0 else 1 end,
+                 start_time desc, id desc
+    """, (now_date_str(),), fetchall=True) or []
+
+
 def get_today_open_records() -> list[dict]:
     today = now_date_str()
 

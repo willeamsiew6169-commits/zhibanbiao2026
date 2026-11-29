@@ -3,13 +3,15 @@
 """
 from datetime import date, datetime, timedelta
 from functools import wraps
-from urllib.parse import urlparse
 from zoneinfo import ZoneInfo
 import hashlib
 import hmac
 import secrets
-from flask import abort, redirect, request, session, url_for, current_app
-from db import db_query
+from flask import abort, flash, redirect, request, session, url_for, current_app
+from db import db_query, get_conn
+from psycopg2.extras import RealDictCursor
+from .locations import valid_maps_url
+from .today import checkin_status
 
 TZ = ZoneInfo('Asia/Kuala_Lumpur')
 
@@ -93,7 +95,7 @@ def register_phase2(bp, actor, render, csrf_token, valid_csrf):
                     raise ValueError('该组当天已有安排，请勿重复提交。')
                 db_query('''INSERT INTO hongfa_events
                     (team_id,location_id,event_date,starts_at,ends_at,status,note,created_by)
-                    VALUES (%s,%s,%s,%s,%s,'draft',%s,%s)''',
+                    VALUES (%s,%s,%s,%s,%s,'published',%s,%s)''',
                     (team_id,loc_id,day,start,end,(request.form.get('note') or '')[:500],who['id']))
                 return redirect(url_for('hongfa.plans'))
             except (ValueError, KeyError, TypeError) as ex:
@@ -113,7 +115,7 @@ def register_phase2(bp, actor, render, csrf_token, valid_csrf):
               ORDER BY e.event_date ASC,t.id LIMIT 150''', (who['team_ids'],), fetchall=True) or []
         return page('''<div class="card"><h2>📅 弘法活动安排</h2>
           {% if error %}<p class="warn">{{error}}</p>{% endif %}
-          {% if who.team_ids or who.secretary %}<h3>{{'秘书代录弘法安排' if who.secretary else '负责人提交（秘书审核后才公开）'}}</h3>
+          {% if who.team_ids or who.secretary %}<h3>{{'秘书代录弘法安排' if who.secretary else '负责人提交并发布'}}</h3>
           <form method="post"><input type="hidden" name="csrf_token" value="{{csrf}}">
           <style>
           .hf-rest-toggle{display:inline-flex;align-items:center;gap:12px;cursor:pointer;
@@ -135,33 +137,35 @@ def register_phase2(bp, actor, render, csrf_token, valid_csrf):
             <div class="hf-field hf-wide"><label class="hf-rest-toggle" for="hf-rest"><input id="hf-rest" type="checkbox" name="rest" value="1"> <span>🔴 当天休息 / Off</span></label></div>
           </div>
           <p class="hf-muted">默认菜市弘法 7:00am–9:00am；特殊活动可自行修改时间。</p>
-          <div class="hf-actions"><button>{{'保存安排（待发布）' if who.secretary else '提交审核'}}</button></div>
+          <div class="hf-actions"><button>保存并发布</button></div>
           </form>
           <script>(function(){var c=document.getElementById('hf-rest');var ids=['hf-location','hf-start','hf-end'];c.addEventListener('change',function(){ids.forEach(function(id){document.getElementById(id).disabled=c.checked;});});})();</script>{% endif %}
           <h3>现有安排</h3>
           {% for e in rows %}<div class="hf-event"><b>📅 {{e.event_date}}｜{{e.team_name}}</b><br>
           📍 {{e.location_name or '休息 / Off'}}<br>
           {% if e.starts_at %}⏰ {{e.starts_at}}–{{e.ends_at}}<br>{% endif %}
-          <span class="hf-muted">状态：{{'已发布' if e.status == 'published' else ('待审核' if e.status == 'draft' else e.status)}}</span><br>
-          {% if who.secretary and e.status == 'draft' %}
+          <span class="hf-muted">状态：{{'已发布' if e.status == 'published' else ('尚未发布' if e.status == 'draft' else e.status)}}</span><br>
+          {% if e.status == 'draft' %}
           <form method="post" action="{{url_for('hongfa.review',event_id=e.id)}}" style="display:inline">
           <input type="hidden" name="csrf_token" value="{{csrf}}">
-          <button name="decision" value="published">批准发布</button>
-          <button name="decision" value="rejected" style="background:#a33">退回</button></form>{% endif %}
-          {% if e.status == 'published' and e.location_name and e.event_date >= today and not who.secretary %}
-          <a class="hf-code-button" href="{{url_for('hongfa.event_code',event_id=e.id)}}">📱 查看今日签到二维码</a>{% endif %}
+          <button name="decision" value="published">直接发布</button>
+          {% if who.secretary %}<button name="decision" value="rejected" style="background:#a33">退回</button>{% endif %}</form>{% endif %}
+          {% if e.status == 'published' and e.location_name and e.event_date == today and not who.secretary %}
+          <form method="post" action="{{url_for('hongfa.event_code',event_id=e.id)}}"><input type="hidden" name="csrf_token" value="{{csrf}}"><button class="hf-code-button">📱 查看今日签到二维码</button></form>{% endif %}
           </div>{% else %}<p>暂无安排。</p>{% endfor %}</div>''',
           who=who, error=error, teams=teams, locations=locations, rows=rows, today=datetime.now(TZ).date())
 
     @bp.route('/plans/<int:event_id>/review', methods=['POST'])
-    @guard(secretary=True)
+    @guard()
     def review(who, event_id):
         e = event_for(who, event_id)
         if e['status'] != 'draft':
             abort(409)
         decision = request.form.get('decision')
-        if decision not in ('published','rejected'):
+        if decision not in ('published','rejected') or (decision == 'rejected' and not who['secretary']):
             abort(400)
+        if decision == 'published' and (e['event_date'] < datetime.now(TZ).date() or e.get('closed_at')):
+            abort(409)
         db_query('UPDATE hongfa_events SET status=%s WHERE id=%s AND status=%s', (decision,event_id,'draft'))
         return redirect(url_for('hongfa.plans'))
 
@@ -169,30 +173,60 @@ def register_phase2(bp, actor, render, csrf_token, valid_csrf):
     @guard()
     def locations(who):
         error = ''
+        edit_id = request.args.get('edit', type=int)
+        name, maps = '', ''
+        rows = db_query('SELECT id,name,maps_url FROM hongfa_locations WHERE active=true ORDER BY name',
+                        fetchall=True) or []
         if request.method == 'POST':
-            if not (who['secretary'] or who.get('team_ids')):
-                abort(403)
-            name = (request.form.get('name') or '').strip()[:120]
-            maps = (request.form.get('maps_url') or '').strip()[:1000]
-            parsed = urlparse(maps) if maps else None
-            if not name:
-                error = '请输入地点名称。'
-            elif maps and (parsed.scheme != 'https' or not parsed.netloc):
-                error = '地图链接必须是 HTTPS。'
-            elif db_query('SELECT id FROM hongfa_locations WHERE LOWER(name)=LOWER(%s) AND active=true LIMIT 1', (name,), fetchone=True):
-                error = '此地点已经存在，请直接选择已有地点。'
+            edit_id = request.form.get('id', type=int)
+            if request.form.get('id') and edit_id is None:
+                abort(400)
+            name = request.form.get('name', '').strip()
+            maps = request.form.get('maps_url', '').strip()
+            if not name or len(name) > 120:
+                error = '请输入 120 字以内的地点名称。'
+            elif maps and not valid_maps_url(maps):
+                error = '请输入有效的 Google Maps HTTPS 链接或分享短链接。'
             else:
-                db_query('INSERT INTO hongfa_locations(name,maps_url) VALUES (%s,%s)', (name,maps or None))
-                return redirect(url_for('hongfa.locations'))
-        rows = db_query('SELECT id,name,maps_url FROM hongfa_locations WHERE active=true ORDER BY name',fetchall=True) or []
+                with get_conn() as conn, conn.cursor() as cur:
+                    cur.execute('LOCK TABLE hongfa_locations IN SHARE ROW EXCLUSIVE MODE')
+                    cur.execute('''SELECT id FROM hongfa_locations WHERE LOWER(name)=LOWER(%s)
+                        AND active=true AND id IS DISTINCT FROM %s LIMIT 1''', (name, edit_id))
+                    if cur.fetchone():
+                        error = '此地点名称已经存在。'
+                    elif edit_id is None:
+                        cur.execute('INSERT INTO hongfa_locations(name,maps_url) VALUES (%s,%s)', (name, maps or None))
+                    else:
+                        cur.execute('''UPDATE hongfa_locations SET name=%s,maps_url=%s
+                            WHERE id=%s AND active=true RETURNING id''', (name, maps or None, edit_id))
+                        if not cur.fetchone():
+                            abort(404)
+                if not error:
+                    flash('地点已保存。' if edit_id is not None else '地点已新增。', 'hongfa_locations')
+                    return redirect(url_for('hongfa.locations'))
+        elif edit_id is not None:
+            selected = next((row for row in rows if row['id'] == edit_id), None)
+            if not selected:
+                abort(404)
+            name, maps = selected['name'], selected['maps_url'] or ''
         return page('''<div class="card"><h2>📍 弘法地点</h2>
-          {% if error %}<p class="warn">{{error}}</p>{% endif %}
-          {% if who.secretary or who.team_ids %}<form method="post"><input type="hidden" name="csrf_token" value="{{csrf}}">
-          <label>地点名称</label><input name="name" required maxlength="120">
-          <label>Google Maps HTTPS 链接（可留空）</label><input name="maps_url" maxlength="1000">
-          <button>新增地点</button></form>{% endif %}
-          {% for l in rows %}<p>{{l.name}} {% if l.maps_url %}<a href="{{l.maps_url}}" target="_blank" rel="noopener noreferrer">导航</a>{% endif %}</p>
-          {% else %}<p>暂无地点，可在上方新增。</p>{% endfor %}</div>''', who=who, error=error, rows=rows)
+          {% for message in get_flashed_messages(category_filter=['hongfa_locations']) %}<p role="status">{{message}}</p>{% endfor %}
+          {% if error %}<p class="warn" role="alert">{{error}}</p>{% endif %}
+          <h3>{{'编辑地点' if edit_id is not none else '新增地点'}}</h3>
+          <form method="post" action="{{url_for('hongfa.locations')}}">
+          <input type="hidden" name="csrf_token" value="{{csrf}}">
+          {% if edit_id is not none %}<input type="hidden" name="id" value="{{edit_id}}">{% endif %}
+          <label for="hf-place-name">地点名称</label><input id="hf-place-name" name="name" value="{{name}}" required maxlength="120">
+          <label for="hf-place-map">Google Maps HTTPS 链接（可留空）</label>
+          <input id="hf-place-map" name="maps_url" inputmode="url" value="{{maps}}" maxlength="1000">
+          <button>保存地点</button> {% if edit_id is not none %}<a href="{{url_for('hongfa.locations')}}">取消编辑</a>{% endif %}
+          </form>
+          {% for l in rows %}<div class="hf-event"><b>{{l.name}}</b>
+          <div>{{'已设置地图链接' if l.maps_url else '未设置地图链接'}}</div>
+          {% if l.maps_url and l.maps_url.lower().startswith('https://') %}<a class="btn" href="{{l.maps_url}}" target="_blank" rel="noopener noreferrer">查看地图</a>{% endif %}
+          <a class="btn" href="{{url_for('hongfa.locations',edit=l.id)}}">编辑</a></div>
+          {% else %}<p>暂无地点。</p>{% endfor %}</div>''',
+          error=error, rows=rows, edit_id=edit_id, name=name, maps=maps)
 
     @bp.route('/week')
     @guard()
@@ -321,24 +355,50 @@ def register_phase2(bp, actor, render, csrf_token, valid_csrf):
           grid=grid, whatsapp=whatsapp, start=start, end=end-timedelta(days=1),
           prev=start-timedelta(days=7), nxt=end)
 
-    @bp.route('/plans/<int:event_id>/code',methods=['GET'])
+    @bp.route('/plans/<int:event_id>/code',methods=['GET','POST'])
     @guard()
     def event_code(who,event_id):
         from .qr_signing import qr_token, qr_png_data
         e=event_for(who,event_id,leader_only=True)
-        if e['status']!='published' or not e['location_id'] or e['closed_at']:
-            abort(409)
-        if e['event_date']!=datetime.now(TZ).date():
-            return page('<div class="card"><h2>📱 今日签到二维码</h2><p>活动当天才显示二维码。</p></div>')
+        status = checkin_status(e, datetime.now(TZ).date())
+        if status:
+            return page('<div class="card"><h2>📱 今日签到二维码</h2><p>{{status}}</p></div>',
+                        status=status), (409 if e['event_date'] == datetime.now(TZ).date() else 200)
         token=qr_token(e['id'],e['event_date'])
         join_url=url_for('hongfa.join',event_id=e['id'],token=token,_external=True)
         png=qr_png_data(join_url)
+        if request.method == 'GET':
+            return page('''<div class="card"><h2>今日签到二维码</h2>
+                <form method="post"><input type="hidden" name="csrf_token" value="{{csrf}}">
+                <button>开启今日签到二维码</button></form></div>''')
+        with get_conn() as conn, conn.cursor(cursor_factory=RealDictCursor) as cur:
+            cur.execute("SELECT DISTINCT volunteer_id FROM hongfa_roles WHERE team_id=%s AND role='leader' AND active=true", (e['team_id'],))
+            leaders = cur.fetchall()
+            if len(leaders) != 1:
+                abort(409, description='本组必须有一位有效负责人，请检查负责人设置。')
+            vid = str(leaders[0]['volunteer_id']).strip()
+            key = 'v:' + vid.upper()
+            cur.execute('SELECT pg_advisory_xact_lock(hashtextextended(%s,0))', (key,))
+            cur.execute('SELECT * FROM hongfa_events WHERE id=%s FOR UPDATE', (event_id,))
+            locked = cur.fetchone()
+            if not locked or locked['team_id'] != e['team_id'] or locked['team_id'] not in who['team_ids'] or checkin_status(locked, datetime.now(TZ).date()):
+                abort(409)
+            cur.execute("""SELECT a.event_id FROM hongfa_attendance a JOIN hongfa_events ev ON ev.id=a.event_id
+                WHERE a.person_key=%s AND ev.event_date=%s""", (key, locked['event_date']))
+            existing = cur.fetchall()
+            if any(row['event_id'] != event_id for row in existing):
+                abort(409, description='本组负责人今天已在其他组签到，请先核实出席记录。')
+            if not existing:
+                cur.execute("""INSERT INTO hongfa_attendance(event_id,person_key,volunteer_id)
+                    VALUES (%s,%s,%s) RETURNING id""", (event_id,key,vid))
+                inserted = cur.fetchone()
+                cur.execute('INSERT INTO hongfa_checkin_audit(attendance_id,operator_id,method) VALUES (%s,%s,%s)', (inserted['id'],who['id'],'leader'))
         return page('''<div class="card" style="max-width:600px;text-align:center;margin:auto">
           <h2>📱 今日签到二维码｜{{e.team_name}}</h2>
           <p>{{e.event_date}}｜📍 {{e.location_name}}</p>
           <img src="data:image/png;base64,{{png}}" alt="现场签到二维码" style="width:min(90%,360px);height:auto">
-          <p>请让现场义工扫描此二维码，并输入本人编号及 PIN。</p>
-          <p>当天二维码保持不变；活动结束后自动失效。</p>
+          <p>本组负责人已列入出席名单，无需另外签到。</p><p>请让现场义工扫描此二维码，并输入本人编号及 PIN。</p>
+          <p>当天二维码保持不变。结束弘法或跨日后失效。</p>
           <a class="btn" href="{{url_for('hongfa.leader_checkin',event_id=e.id)}}">👥 现场义工签到（无需扫码）</a>
           <p><a href="{{url_for('hongfa.event_attendance',event_id=e.id)}}">查看出席</a></p>
           </div>''',e=e,png=png)

@@ -52,6 +52,7 @@ from flask import (
 )
 
 from attendance_service import (
+    load_today_attendance_list,
     ROLE_TEXT,
     ROLES,
     role_label,
@@ -919,7 +920,7 @@ PAGE = """
     <div class="card center">
       <h2 class="section-title">📅 {{ '日历领取' if t.html_lang.startswith('zh') else 'Calendar Collection' }}</h2>
       <div class="page-subtitle">{{ '领取登记、佛友领取及弘法日历管理' if t.html_lang.startswith('zh') else 'Calendar collection and distribution' }}</div>
-      <div class="btn-row single-btn-row"><a class="btn-tool btn-primary small-action-btn" href="/calendar">{{ '进入日历领取' if t.html_lang.startswith('zh') else 'Open calendar collection' }}</a></div>
+      <div class="btn-row single-btn-row"><a class="btn-tool btn-purple small-action-btn" style="background:#7952b3;color:#fff;border:0" href="/calendar">{{ '进入日历领取' if t.html_lang.startswith('zh') else 'Open calendar collection' }}</a></div>
     </div>
     {% endif %}
 
@@ -2136,13 +2137,7 @@ def today_attendance_stats():
 @app.route("/api/today-attendance-list")
 def today_attendance_list():
     """只读名单；按岗位记录显示，不公开编号、电话或 PIN。"""
-    rows = db_query("""
-        select id, name, role, start_time, end_time
-        from attendance
-        where date=%s
-        order by case when end_time is null or end_time='' then 0 else 1 end,
-                 start_time desc, id desc
-    """, (now_date_str(),), fetchall=True) or []
+    rows = load_today_attendance_list()
     return jsonify({"rows": [{
         "id": r["id"], "name": r.get("name") or "",
         "role_label": role_label(r.get("role") or ""),

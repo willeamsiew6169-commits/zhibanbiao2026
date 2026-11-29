@@ -11,6 +11,9 @@ from flask import Blueprint, abort, redirect, render_template_string, request, s
 from attendance_service import find_volunteer, verify_pin_for_volunteer
 from db import db_query, get_conn
 from utils import get_lang
+from .chair import CHAIR_CARD, CHAIR_DISPLAY_NAME, CHAIR_VOLUNTEER_ID, is_chair, register_chair
+from .registrations import register_registrations
+from .today import TODAY_CARD, checkin_status, load_today, registration_notice
 
 hongfa_bp = Blueprint('hongfa', __name__, url_prefix='/hongfa')
 TZ = ZoneInfo('Asia/Kuala_Lumpur')
@@ -35,8 +38,13 @@ main{padding-bottom:100px;font-size:18px;line-height:1.55}h1{font-size:26px}h2{f
 
 def render(content, **kwargs):
     back = {
-        'hongfa.plans': ('/hongfa/dashboard','🏠 返回管理首页'),
-        'hongfa.week': ('/hongfa/dashboard','🏠 返回管理首页'),
+        'hongfa.registrations': ('/hongfa/', '⬅ 返回弘法首页'),
+        'hongfa.registration_overview': ('/hongfa/dashboard', '🏠 返回管理首页'),
+        'hongfa.registration_roster': ('/hongfa/registrations', '⬅ 返回报名名单'),
+        'hongfa.chair_attendance': ('/hongfa/chair-menu', '⬅ 返回主席专区'),
+        'hongfa.chair_signups': ('/hongfa/chair-menu', '⬅ 返回主席专区'),
+        'hongfa.plans': ('/hongfa/plan-menu','⬅ 返回弘法安排'),
+        'hongfa.week': ('/hongfa/plan-menu','⬅ 返回弘法安排'),
         'hongfa.locations': ('/hongfa/settings-menu','⬅ 返回系统设置'),
         'hongfa.team_admins': ('/hongfa/settings-menu','⬅ 返回系统设置'),
         'hongfa.event_code': ('/hongfa/plans','⬅ 返回活动安排'),
@@ -128,6 +136,7 @@ def index():
         {% if e.maps_url %}<br><a href="{{e.maps_url}}" rel="noopener noreferrer" target="_blank">📍 地图导航</a>{% endif %}</div>
         {% else %}<p>未来六天暂无已发布的弘法活动。</p>{% endfor %}
         <p class="hf-muted">未来活动仅供查看，活动当天才会出现签到入口。</p></div>
+        <a class="btn" href="{{url_for('hongfa.registrations')}}">弘法提前报名</a>
         <a class="btn hf-floating-login" href="{{url_for('hongfa.login')}}">🔐 负责人／小管理员／秘书登录</a>''',
         current=current, upcoming=upcoming)
 
@@ -178,6 +187,40 @@ def login():
 @require_login
 def dashboard():
     who = actor()
+    volunteer = find_volunteer(who['id']) or {}
+    display_name = next((str(volunteer.get(k)).strip() for k in ('中文姓名', '姓名', '名字', 'name') if volunteer.get(k)), '')
+    if not display_name:
+        display_name = {'CHE-50':'俊达师兄',CHAIR_VOLUNTEER_ID:CHAIR_DISPLAY_NAME,'CHE-228':'诗霞师兄'}.get(who['id'], who['id'])
+    team_names = db_query('SELECT name FROM hongfa_teams WHERE id=ANY(%s) ORDER BY id', (who['team_ids'],), fetchall=True) or []
+    role_label = '弘法秘书' if who['secretary'] else '、'.join(t['name'] for t in team_names) + ('小管理员' if who['small_admin'] else '负责人')
+    today = datetime.now(TZ).date()
+    today_events = load_today(who, today)
+    for event in today_events:
+        event['status_message'] = checkin_status(event, today)
+    return render('''<div class="card"><b style="font-size:24px">👤 {{display_name}}</b><div>{{role_label}} · {{who.id}}</div></div>'''
+        + TODAY_CARD + """
+        <div class="card hf-home"><h2>常用功能</h2><div class="hf-menu">
+        <a class="hf-tile hf-blue" href="{{url_for('hongfa.plan_menu')}}"><span>📅</span>弘法安排</a>
+        <a class="hf-tile hf-purple" href="{{url_for('hongfa.registration_overview')}}"><span>👥</span>报名管理</a>
+        <a class="hf-tile hf-brown" href="{{url_for('hongfa.book_menu')}}"><span>📚</span>书籍管理</a>
+        <a class="hf-tile" style="background:#16747e" href="/hongfa/attendance"><span>📝</span>出席记录</a>
+        <a class="hf-tile hf-navy" href="/hongfa/report"><span>📊</span>弘法报表</a>
+        <a class="hf-tile hf-gray" href="{{url_for('hongfa.settings_menu')}}"><span>⚙️</span>系统设置</a>
+        {% set notice=registration_notice() %}
+        <button type="button" class="hf-tile" style="width:100%;margin:0" onclick="hongfaCopyRegistration()" {% if not notice %}disabled{% endif %}><span>📲</span>WhatsApp 报名通知</button>
+        {% if chair_access %}<a class="hf-tile" style="background:#8a641d" href="{{url_for('hongfa.chair_menu')}}"><span>👑</span>主席专区</a>{% endif %}
+        </div><p id="hf-copy-status" role="status" aria-live="polite" style="margin:0"></p>
+        {% if notice %}<textarea id="hf-notice" readonly hidden rows="8" style="width:100%;box-sizing:border-box">{{notice}}</textarea>{% else %}<small class="warn">正式云端网址无效，无法复制通知。</small>{% endif %}
+        <style>.hf-home .hf-tile{min-height:70px;padding:8px;font-size:17px}.hf-home .hf-tile span{font-size:23px}.hf-home .hf-menu{gap:10px}</style>
+        <script>function hongfaCopyRegistration(){var box=document.getElementById('hf-notice'),status=document.getElementById('hf-copy-status');if(!box)return;function result(ok){box.hidden=ok;status.textContent=ok?'✅ 已复制，请到 WhatsApp 群粘贴':'无法自动复制，请手动复制下方文字。';}function fallback(){box.hidden=false;box.focus();box.select();box.setSelectionRange(0,box.value.length);var ok=false;try{ok=document.execCommand('copy')}catch(e){}result(ok);}if(navigator.clipboard&&window.isSecureContext){navigator.clipboard.writeText(box.value).then(function(){result(true)}).catch(fallback)}else{fallback()}}</script></div>
+        <small>系统试用中，请勿直接用于正式签到。</small>
+        <form method="post" action="{{url_for('hongfa.logout')}}"><input type="hidden" name="csrf_token" value="{{csrf}}"><button class="hf-logout">退出登录</button></form>""",who=who,csrf=csrf_token(),display_name=display_name,role_label=role_label,today_events=today_events,chair_access=is_chair(who),registration_notice=registration_notice)
+
+
+@hongfa_bp.route('/plan-menu')
+@require_login
+def plan_menu():
+    who = actor()
     if who['secretary']:
         rows = db_query('''SELECT e.event_date,t.name AS team_name,e.status,l.name AS location_name
             FROM hongfa_events e JOIN hongfa_teams t ON t.id=e.team_id
@@ -193,34 +236,20 @@ def dashboard():
             (datetime.now(TZ).date(),who['team_ids']),fetchall=True) or []
     else:
         abort(403)
-    volunteer = find_volunteer(who['id']) or {}
-    display_name = next((str(volunteer.get(k)).strip() for k in ('中文姓名', '姓名', '名字', 'name') if volunteer.get(k)), '')
-    if not display_name:
-        display_name = {'CHE-50':'俊达师兄','CHE-69':'Alex师兄','CHE-228':'诗霞师兄'}.get(who['id'], who['id'])
-    team_names = db_query('SELECT name FROM hongfa_teams WHERE id=ANY(%s) ORDER BY id', (who['team_ids'],), fetchall=True) or []
-    role_label = '弘法秘书' if who['secretary'] else '、'.join(t['name'] for t in team_names) + ('小管理员' if who['small_admin'] else '负责人')
-    today = datetime.now(TZ).date()
-    today_events = db_query('''SELECT e.id,t.name AS team_name,l.name AS location_name FROM hongfa_events e
-        JOIN hongfa_teams t ON t.id=e.team_id LEFT JOIN hongfa_locations l ON l.id=e.location_id
-        WHERE e.event_date=%s AND e.status='published' AND e.closed_at IS NULL
-        AND e.location_id IS NOT NULL AND e.team_id=ANY(%s) ORDER BY t.id''',
-        (today, who['team_ids']), fetchall=True) or []
-    return render('''<div class="card"><b style="font-size:24px">👤 {{display_name}}</b><div>{{role_label}} · {{who.id}}</div></div>
-        {% for e in today_events %}<a class="hf-tile hf-orange" style="margin:12px 0;min-height:65px" href="{{url_for('hongfa.event_code',event_id=e.id)}}">📱 今日签到二维码｜{{e.team_name}}</a>{% endfor %}
-        <div class="card"><h2>常用功能</h2><div class="hf-menu">
-        <a class="hf-tile" href="/hongfa/plans"><span>📅</span>{{'审核发布' if who.secretary else '提交安排'}}</a>
-        <a class="hf-tile hf-blue" href="/hongfa/week"><span>📋</span>每周时间表</a>
-        <a class="hf-tile hf-purple" href="/hongfa/attendance"><span>👥</span>出席记录</a>
-        <a class="hf-tile hf-brown" href="{{url_for('hongfa.book_menu')}}"><span>📚</span>书籍管理</a>
-        <a class="hf-tile hf-brown" href="{{url_for('hongfa.library_books')}}"><span>📚</span>藏经阁</a>
-        <a class="hf-tile hf-navy" href="/hongfa/report"><span>📊</span>弘法报表</a>
-        <a class="hf-tile hf-gray" href="{{url_for('hongfa.settings_menu')}}"><span>⚙️</span>系统设置</a></div></div>
-        <div class="card"><h2>📅 近期弘法安排</h2>
+    return render('''<div class="card"><h2>弘法安排</h2><div class="hf-menu"><a class="hf-tile hf-blue" href="/hongfa/plans"><span>📅</span>提交及发布安排</a><a class="hf-tile hf-purple" href="/hongfa/week"><span>📋</span>每周时间表</a></div></div><div class="card"><h2>📅 近期弘法安排</h2>
         {% for e in rows %}{% if loop.changed(e.event_date) %}<div class="hf-day">{{e.event_date.strftime('%m月%d日')}}（星期{{'一二三四五六日'[e.event_date.weekday()]}}）</div>{% endif %}
-        <div class="hf-agenda"><div class="hf-agenda-head"><b>{{e.team_name}}</b><span class="hf-status {{e.status}}">{{{'published':'🟢 已发布','draft':'🟠 待审核','rejected':'🔴 已退回'}.get(e.status,e.status)}}</span></div><div>{{'📍 '+e.location_name if e.location_name else '休息 / Off'}}</div></div>
+        <div class="hf-agenda"><div class="hf-agenda-head"><b>{{e.team_name}}</b><span class="hf-status {{e.status}}">{{{'published':'🟢 已发布','draft':'🟠 尚未发布','rejected':'🔴 已退回'}.get(e.status,e.status)}}</span></div><div>{{'📍 '+e.location_name if e.location_name else '休息 / Off'}}</div></div>
         {% else %}<p>暂无安排。</p>{% endfor %}</div>
-        <small>系统试用中，请勿直接用于正式签到。</small>
-        <form method="post" action="{{url_for('hongfa.logout')}}"><input type="hidden" name="csrf_token" value="{{csrf}}"><button class="hf-logout">退出登录</button></form>''',who=who,rows=rows,csrf=csrf_token(),display_name=display_name,role_label=role_label,today_events=today_events)
+<a class="hf-back" href="/hongfa/dashboard">🏠 返回管理首页</a>''',who=who,rows=rows)
+
+
+@hongfa_bp.route('/chair-menu')
+@require_login
+def chair_menu():
+    if not is_chair(actor()):
+        abort(403)
+    from .chair_daily import render_daily
+    return render_daily(render)
 
 
 @hongfa_bp.route('/settings-menu')
@@ -232,7 +261,7 @@ def settings_menu():
 @hongfa_bp.route('/book-menu')
 @require_login
 def book_menu():
-    return render('''<div class="card"><h2>📚 书籍管理</h2><div class="hf-menu">{% if who.team_ids %}<a class="hf-tile" href="/hongfa/books"><span>📖</span>结缘／点货补货</a>{% endif %}<a class="hf-tile hf-blue" href="/hongfa/stock"><span>📦</span>查看库存</a><a class="hf-tile hf-brown" href="/hongfa/books/manage"><span>⚙️</span>管理书籍</a>{% if who.secretary %}<a class="hf-tile hf-gray" href="/hongfa/items"><span>📖</span>原书籍目录</a>{% endif %}{% if who.team_ids %}<a class="hf-tile hf-gray" href="/hongfa/stock"><span>📋</span>原库存操作</a>{% endif %}</div></div><a class="hf-back" href="/hongfa/dashboard">🏠 返回管理首页</a>''',who=actor())
+    return render('''<div class="card"><h2>📚 书籍管理</h2><div class="hf-menu">{% if who.team_ids %}<a class="hf-tile" href="/hongfa/books"><span>📖</span>结缘／点货补货</a>{% endif %}<a class="hf-tile hf-blue" href="/hongfa/stock"><span>📦</span>查看库存</a><a class="hf-tile hf-brown" href="/hongfa/books/manage"><span>⚙️</span>管理书籍</a>{% if who.secretary %}<a class="hf-tile hf-gray" href="/hongfa/items"><span>📖</span>原书籍目录</a>{% endif %}<a class="hf-tile hf-blue" href="{{url_for('hongfa.library_books')}}"><span>📚</span>藏经阁</a></div></div><a class="hf-back" href="/hongfa/dashboard">🏠 返回管理首页</a>''',who=actor())
 
 
 @hongfa_bp.route('/logout',methods=['POST'])
@@ -249,6 +278,8 @@ register_phase2(hongfa_bp, actor, render, csrf_token, valid_csrf)
 # 弘法第三批：独立扩展，不影响现有系统。
 from .phase3 import register_phase3
 register_phase3(hongfa_bp, actor, render, csrf_token, valid_csrf)
+register_registrations(hongfa_bp, actor, render, csrf_token, valid_csrf)
+register_chair(hongfa_bp, actor, render)
 
 # 经书快速登记独立模块：保留原库存及报表逻辑。
 from .hongfa_books import register_books

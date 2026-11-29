@@ -38,6 +38,14 @@ with patch.dict(sys.modules, {'db': blocked_db, 'attendance_service': attendance
 PGLITE = ROOT / 'output/hongfa-bridge-pg/package/dist'
 
 
+def legacy_hongfa_sql(name):
+    path = ROOT / 'hongfa' / name
+    if path.is_file():
+        return path.read_text(encoding='utf-8')
+    return subprocess.check_output(['git', 'show', f'62227ab:hongfa/{name}'],
+                                   cwd=ROOT, encoding='utf-8')
+
+
 class Cursor:
     """Translate the limited PostgreSQL DML to a disposable SQLite fixture."""
     def __init__(self, cursor):
@@ -464,7 +472,7 @@ class ReportAndMigrationTests(unittest.TestCase):
         self.assertIn('UNIQUE (request_key, library_item_id)', schema)
         self.assertIn('NEW.balance < pending', schema)
         self.assertIn('BEFORE UPDATE OR DELETE ON public.library_transactions', schema)
-        zero = (ROOT / 'hongfa/stocktake_zero.sql').read_text(encoding='utf-8')
+        zero = legacy_hongfa_sql('stocktake_zero.sql')
         self.assertIn('IF EXISTS', zero)
         self.assertIn("CHECK (quantity <> 0 OR movement_type = 'adjustment')", zero)
         self.assertNotRegex(zero, r'(?im)^\s*(UPDATE|DELETE FROM)\b')
@@ -485,8 +493,8 @@ class ReportAndMigrationTests(unittest.TestCase):
                     page.route('**/*', lambda route: route.continue_()
                                if route.request.url.startswith(origin + '/') else route.abort())
                     page.goto(origin)
-                    base = (ROOT / 'hongfa/schema.sql').read_text(encoding='utf-8')
-                    migrations = [(ROOT / 'hongfa' / name).read_text(encoding='utf-8')
+                    base = legacy_hongfa_sql('schema.sql')
+                    migrations = [legacy_hongfa_sql(name)
                                   for name in ('stocktake_zero.sql', 'library_bridge.sql')]
                     rows = page.evaluate("""async ({base,migrations}) => {
                       const {PGlite} = await import('/index.js');
