@@ -2744,7 +2744,7 @@ def change_pin(volunteer_id: str, old_pin: str, new_pin: str, confirm_pin: str):
 
     # 同一事务更新义工及同编号月费佛友的 PIN，避免只成功一张表。
     # 不创建 members 记录；纯义工不会受影响。
-    canonical_id = normalize_member_id(volunteer_id)
+    canonical_id = str(volunteer["编号"]).strip()
     try:
         with get_conn() as conn:
             with conn.cursor() as cur:
