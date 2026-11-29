@@ -22,7 +22,7 @@ from flask import (
     redirect,
     url_for,
     render_template_string,
-    abort
+    abort, jsonify
 )
 
 from datetime import datetime
@@ -419,6 +419,22 @@ def get_today_attendees():
     return sorted([r["name"] for r in rows if r.get("name")])
 
 
+@reading_bp.route("/reading/lookup-number", methods=["POST"])
+def reading_lookup_number():
+    number = request.form.get("number", "").strip().upper()
+    if not re.fullmatch(r"(?:CHE|STW)-[0-9]{1,9}", number):
+        return jsonify(ok=False), 400
+    person = get_reading_person_by_number(number)
+    if not person:
+        return jsonify(ok=False), 404
+    name, _ = person
+    recorded = db_query("select 1 from reading where date=%s and name=%s limit 1",
+                        (now_date_str(), name), fetchone=True)
+    response = jsonify(ok=True, name=name, recorded=bool(recorded))
+    response.headers["Cache-Control"] = "no-store"
+    return response
+
+
 @reading_bp.route("/reading", methods=["GET", "POST"])
 def reading():
     t = get_text()
@@ -596,7 +612,8 @@ def reading():
             <input type="text" id="readingNumberDigits" inputmode="numeric" autocomplete="off" pattern="[0-9]+" placeholder="例如：208" title="只需输入数字编号">
           </div>
           <input type="hidden" name="volunteer_number" id="readingVolunteerNumber">
-          <p class="muted">{{ '不必填写姓名；保存时自动从义工或月费佛友资料读取姓名。' if not t.html_lang.startswith('en') else 'No name needed; the name is looked up from volunteer or member records when saving.' }}</p>
+          <p id="readingNumberStatus" role="status" aria-live="polite" style="font-weight:700;overflow-wrap:anywhere"></p>
+          <p class="muted">{{ '输入编号后自动显示姓名，保存时再次核对。' if not t.html_lang.startswith('en') else 'The name appears automatically and is checked again when saving.' }}</p>
           <label class="field-label">{{ t.extra_friend_name }}</label>
           <input type="text" name="extra_names" placeholder="{{ t.extra_friend_placeholder }}">
           <p class="muted">{{ t.extra_friend_tip }}</p>
@@ -634,8 +651,44 @@ def reading():
         const digits = document.getElementById('readingNumberDigits').value.trim();
         document.getElementById('readingVolunteerNumber').value = digits ? readingBranch + '-' + digits : '';
     }
-    document.getElementById('readingNumberDigits').addEventListener('input', syncReadingVolunteerNumber);
-    document.getElementById('readingBranchBtn').addEventListener('click', syncReadingVolunteerNumber);
+    let readingLookupTimer, readingLookupVersion = 0;
+    const readingStatus = document.getElementById('readingNumberStatus');
+    const readingEnglish = {{ t.html_lang.startswith('en')|tojson }};
+    function previewReadingNumber() {
+        syncReadingVolunteerNumber();
+        clearTimeout(readingLookupTimer);
+        const version = ++readingLookupVersion;
+        const number = document.getElementById('readingVolunteerNumber').value;
+        readingStatus.textContent = '';
+        if (!number) return;
+        readingStatus.style.color = '#59685c';
+        readingStatus.textContent = readingEnglish ? 'Looking up…' : '正在查询…';
+        readingLookupTimer = setTimeout(async () => {
+            try {
+                const response = await fetch({{ url_for('reading.reading_lookup_number')|tojson }}, {
+                    method:'POST', body:new URLSearchParams({number}), cache:'no-store'
+                });
+                if (version !== readingLookupVersion) return;
+                if (response.status === 404 || response.status === 400) {
+                    readingStatus.style.color = '#b02a37';
+                    readingStatus.textContent = readingEnglish ? 'Number not found' : '找不到此编号';
+                    return;
+                }
+                if (!response.ok) throw new Error('lookup');
+                const data = await response.json();
+                if (version !== readingLookupVersion) return;
+                readingStatus.style.color = '#176b39';
+                readingStatus.textContent = (readingEnglish ? 'Name: ' : '姓名：') + data.name +
+                    (data.recorded ? (readingEnglish ? ' · Already recorded today' : ' · 今日已记录') : '');
+            } catch (_) {
+                if (version !== readingLookupVersion) return;
+                readingStatus.style.color = '#b02a37';
+                readingStatus.textContent = readingEnglish ? 'Lookup unavailable; checked again when saving.' : '暂时无法查询，保存时会再次核对。';
+            }
+        }, 450);
+    }
+    document.getElementById('readingNumberDigits').addEventListener('input', previewReadingNumber);
+    document.getElementById('readingBranchBtn').addEventListener('click', previewReadingNumber);
     document.getElementById('readingNumberDigits').closest('form').addEventListener('submit', syncReadingVolunteerNumber);
     function selectAllNames() {
         const boxes = document.querySelectorAll('input[name="names"]');

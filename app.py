@@ -363,6 +363,9 @@ PAGE = """
       border: 1px solid #f9e7eb;
     }
     .sign-home-page .sign-page .form-input { background: #fff; }
+    .sign-home-page .sign-page #volunteer_id {background:#EAF7EF;border-color:#8abf9c;}
+    .sign-home-page .sign-page #pin {background:#EDF4FF;border-color:#91afd9;}
+    .sign-home-page .sign-page #card_no {background:#FFF8E5;border-color:#d9bd78;}
     .attendance-list-highlight {background:#e8f8ee!important;border:2px solid #28a46a!important;}
     .attendance-list-highlight summary {color:#126b39;font-size:22px!important;padding:9px 5px;}
     .admin-corner {position:absolute;top:16px;right:20px;z-index:5;}

@@ -157,9 +157,29 @@ def admin_add_record():
 <form method="get" id="lookupForm"><input type="hidden" name="pin" value="{{ pin }}">
 <div class="form-group"><label class="form-label">日期</label><input class="form-input backfill-input" type="date" name="date" value="{{ chosen_date }}" max="{{ today }}" required></div>
 <div class="form-group"><label class="form-label">义工编号／姓名</label>
-<select class="form-input backfill-input" name="id" required onchange="document.getElementById('lookupForm').submit()">
+<input type="search" id="backfillSearch" class="form-input backfill-input" placeholder="输入编号或姓名搜索" aria-label="搜索义工" autocomplete="off" style="margin-bottom:10px;background:#eaf7ef">
+<div id="backfillMatches" role="status" style="margin-bottom:8px;color:#245b3a"></div>
+<select id="backfillVolunteer" class="form-input backfill-input" name="id" required onchange="document.getElementById('lookupForm').submit()">
 <option value="">请选择义工</option>{% for v in volunteers %}<option value="{{ v.id }}" {{ 'selected' if v.id==chosen_id else '' }}>{{ v.name }}（{{ v.id }}）</option>{% endfor %}
 </select></div><button class="btn-tool btn-primary" type="submit">🔎 查询当天记录</button></form>
+<script>
+(() => {
+ const search = document.getElementById('backfillSearch');
+ const select = document.getElementById('backfillVolunteer');
+ const status = document.getElementById('backfillMatches');
+ const options = Array.from(select.options).map(o => o.cloneNode(true));
+ const normalize = s => s.toLowerCase().replace(/[\s-]/g, '');
+ search.addEventListener('input', () => {
+   const q = normalize(search.value);
+   const previous = select.value;
+   const matches = options.slice(1).filter(o => normalize(o.textContent).includes(q) || normalize(o.value).includes(q));
+   select.replaceChildren(options[0].cloneNode(true), ...matches.map(o => o.cloneNode(true)));
+   select.value = matches.some(o => o.value === previous) ? previous : '';
+   if (q && matches.length === 1) select.value = matches[0].value;
+   status.textContent = q ? (matches.length ? '找到 ' + matches.length + ' 位义工' : '找不到符合的义工') : '';
+ });
+})();
+</script>
 {% if chosen_id %}<h2>📋 当天已有记录</h2>
 {% if records %}{% for r in records %}<div class="alert alert-success">{{ r.role }}：{{ r.start_time or '未签到' }} ～ {{ r.end_time or '未签退' }}（{{ r.hours or 0 }}小时）</div>{% endfor %}
 {% else %}<p>当天没有签到记录。</p>{% endif %}
