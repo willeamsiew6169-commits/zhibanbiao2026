@@ -133,6 +133,9 @@ app.register_blueprint(xfz_bp)
 app.register_blueprint(donation_bp)
 app.register_blueprint(hongfa_bp)
 
+from volunteer_tool_access import install as install_tool_access
+install_tool_access(app)
+
 
 def get_today_stats():
     """在数据库内汇总，避免将当天所有签到记录传回 Python。"""
@@ -919,7 +922,7 @@ PAGE = """
     {% if calendar_is_open %}
     <div class="card center">
       <h2 class="section-title">📅 {{ '日历领取' if t.html_lang.startswith('zh') else 'Calendar Collection' }}</h2>
-      <div class="page-subtitle">{{ '领取登记、佛友领取及弘法日历管理' if t.html_lang.startswith('zh') else 'Calendar collection and distribution' }}</div>
+      <div class="page-subtitle">{{ '义工日历领取登记' if t.html_lang.startswith('zh') else 'Calendar collection and distribution' }}</div>
       <div class="btn-row single-btn-row"><a class="btn-tool btn-purple small-action-btn" style="background:#7952b3;color:#fff;border:0" href="/calendar">{{ '进入日历领取' if t.html_lang.startswith('zh') else 'Open calendar collection' }}</a></div>
     </div>
     {% endif %}

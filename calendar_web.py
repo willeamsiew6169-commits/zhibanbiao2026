@@ -5,6 +5,7 @@ from psycopg2.extras import RealDictCursor
 from db import get_conn, db_query
 from utils import MY_TZ
 from attendance_service import find_volunteer, verify_pin_for_volunteer
+from volunteer_tool_access import identity
 
 calendar_bp = Blueprint('calendar', __name__)
 
@@ -45,10 +46,9 @@ def home():
 
 @calendar_bp.route('/calendar/lookup', methods=['POST'])
 def lookup():
-    number = request.form.get('number', '')
-    pin = request.form.get('pin', '')
-    v = _identity(number)
-    if not v or not verify_pin_for_volunteer(v, pin):
+    authenticated = identity('calendar')
+    v = _identity(authenticated or request.form.get('number', ''))
+    if not v or (not authenticated and not verify_pin_for_volunteer(v, request.form.get('pin', ''))):
         return _reply(False, '编号或 PIN 不正确。')
     with get_conn() as conn:
         with conn.cursor(cursor_factory=RealDictCursor) as cur:
@@ -62,8 +62,9 @@ def lookup():
 
 @calendar_bp.route('/calendar/personal', methods=['POST'])
 def personal():
-    v = _identity(request.form.get('number'))
-    if not v or not verify_pin_for_volunteer(v, request.form.get('pin', '')):
+    authenticated = identity('calendar')
+    v = _identity(authenticated or request.form.get('number'))
+    if not v or (not authenticated and not verify_pin_for_volunteer(v, request.form.get('pin', ''))):
         return _reply(False, '编号或 PIN 不正确。')
     status = request.form.get('status')
     if status != 'claimed':
@@ -208,21 +209,19 @@ PAGE = r'''<!doctype html><html lang="zh"><meta name="viewport" content="width=d
 <div id="adminBox" {% if not request.args.get('error') %}hidden{% endif %}><form method="post" action="/calendar/admin-login"><input type="password" name="admin_pin" placeholder="管理员 PIN" required><button>进入管理</button></form>{% if request.args.get('error') %}<p role="alert">管理员 PIN 不正确</p>{% endif %}</div>
 <h1>📅 {{ campaign.year if campaign else '' }}年日历领取</h1>
 {% if campaign %}<div id="stockBox" class="stock-box {{'empty' if stock<=0 else 'low' if stock<10 else ''}}">📦 目前剩余<br><b id="stock">{{stock}}</b> 本</div><p class="muted">请先从柜台领取日历，再完成登记。登记不影响签到。</p>
-<label for="number">分会 / 编号</label><div class="row"><button id="branch" type="button">CHE</button><input id="number" inputmode="numeric" autocomplete="off" placeholder="只输入数字，例如208"></div>
-<label for="pin">义工 PIN</label><input id="pin" type="password" inputmode="numeric" autocomplete="off" placeholder="输入义工 PIN"><p id="message" role="status" aria-live="polite"></p><div id="choices" hidden><button id="claim" type="button">✅ 领取1本</button></div><button id="retry" type="button" hidden>重新核实领取状态</button>
+<p id="message" role="status" aria-live="polite"></p><div id="choices" hidden><button id="claim" type="button">✅ 领取1本</button></div><button id="retry" type="button" hidden>重新核实领取状态</button>
 <dialog id="success"><h2>✅ 日历领取成功</h2><p id="receipt"></p><button id="done" type="button">完成</button></dialog>
 <script>
-const el=id=>document.getElementById(id);let branch='CHE',timer,seq=0,verified='',busy=false;
-const key=()=>JSON.stringify([branch,el('number').value.trim(),el('pin').value]);
-function data(){const f=new FormData();f.set('number',branch+'-'+el('number').value.trim());f.set('pin',el('pin').value);return f}
+const el=id=>document.getElementById(id);let seq=0,verified=false,busy=false;
+function data(){return new FormData()}
 function stock(x){if(Number.isInteger(x.stock)){el('stock').textContent=x.stock;el('stockBox').classList.toggle('low',x.stock>0&&x.stock<10);el('stockBox').classList.toggle('empty',x.stock<=0);}}
 async function post(url,f){const controller=new AbortController();const t=setTimeout(()=>controller.abort(),20000);try{const r=await fetch(url,{method:'POST',body:f,cache:'no-store',signal:controller.signal});return await r.json();}finally{clearTimeout(t)}}
-function changed(){clearTimeout(timer);seq++;verified='';el('choices').hidden=true;el('retry').hidden=true;el('message').textContent='';if(!busy&&/^\d+$/.test(el('number').value.trim())&&el('pin').value.trim().length>=4)timer=setTimeout(lookup,450);}
-async function lookup(){if(busy)return;clearTimeout(timer);const n=++seq,k=key();verified='';el('choices').hidden=true;el('retry').hidden=true;el('message').textContent='正在验证…';try{const x=await post('/calendar/lookup',data());if(n!==seq||k!==key())return;stock(x);el('message').textContent=x.ok?'👤 '+x.name+'　'+(x.status?'✅ 已领取':x.stock<1?'日历库存不足':'尚未领取'):x.message;if(x.ok&&x.stock>0&&!x.status){verified=k;el('choices').hidden=false;}}catch(e){if(n===seq){el('message').textContent='查询失败，请重新核实。';el('retry').hidden=false;}}}
-el('branch').onclick=()=>{branch=branch==='CHE'?'STW':'CHE';el('branch').textContent=branch;el('branch').style.background=branch==='CHE'?'#269651':'#d9534f';changed()};el('number').oninput=changed;el('pin').oninput=changed;el('retry').onclick=lookup;
-function lock(v){busy=v;for(const id of ['number','pin','branch','claim','retry'])el(id).disabled=v;}
-el('claim').onclick=async()=>{if(busy||verified!==key())return;const f=data();f.set('status','claimed');lock(true);verified='';el('choices').hidden=true;el('message').textContent='正在登记，请稍候…';try{const x=await post('/calendar/personal',f);stock(x);if(x.ok){el('message').textContent='✅ 领取成功，无需重复登记。';el('receipt').textContent='姓名：'+x.name+'\n领取数量：1本\n当前剩余：'+x.stock+'本';el('success').showModal();}else{el('message').textContent=x.message;el('retry').hidden=false;lock(false);}}catch(e){el('message').textContent='登记结果未确认，请先核实领取状态，不要重复登记。';el('retry').hidden=false;lock(false);}};
-el('success').addEventListener('cancel',e=>e.preventDefault());el('done').onclick=()=>{el('success').close();el('number').value='';el('pin').value='';lock(false);changed();};
+async function lookup(){if(busy)return;const n=++seq;verified=false;el('choices').hidden=true;el('retry').hidden=true;el('message').textContent='正在验证…';try{const x=await post('/calendar/lookup',data());if(n!==seq)return;stock(x);el('message').textContent=x.ok?'👤 '+x.name+'　'+(x.status?'✅ 已领取':x.stock<1?'日历库存不足':'尚未领取'):x.message;if(x.ok&&x.stock>0&&!x.status){verified=true;el('choices').hidden=false;}}catch(e){el('message').textContent='查询失败，请重新核实。';el('retry').hidden=false;}}
+el('retry').onclick=lookup;
+function lock(v){busy=v;for(const id of ['claim','retry'])el(id).disabled=v;}
+el('claim').onclick=async()=>{if(busy||!verified)return;const f=data();f.set('status','claimed');lock(true);verified=false;el('choices').hidden=true;el('message').textContent='正在登记，请稍候…';try{const x=await post('/calendar/personal',f);stock(x);if(x.ok){el('message').textContent='✅ 领取成功，无需重复登记。';el('receipt').textContent='姓名：'+x.name+'\n领取数量：1本\n当前剩余：'+x.stock+'本';el('success').showModal();}else{el('message').textContent=x.message;el('retry').hidden=false;lock(false);}}catch(e){el('message').textContent='登记结果未确认，请先核实领取状态，不要重复登记。';el('retry').hidden=false;lock(false);}};
+el('success').addEventListener('cancel',e=>e.preventDefault());el('done').onclick=()=>{window.location.replace('/');};
+lookup();
 </script>{% else %}<p>目前未开放日历领取。</p>{% endif %}</div></html>'''
 
 ADMIN = '''<!doctype html><html lang="zh"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>日历管理</title><style>body{font-family:Arial,"Microsoft YaHei",sans-serif;background:#f4f7f3;margin:0;padding:16px;color:#25372a}main{max-width:1000px;margin:auto}.card{background:white;border-radius:14px;padding:18px;margin:14px 0}input,button,select{font-size:17px;padding:10px;border:1px solid #ccd5cb;border-radius:9px;margin:4px}button{background:#258c4a;color:white;border:0;cursor:pointer}.names{display:grid;grid-template-columns:repeat(auto-fill,minmax(145px,1fr));gap:8px}.person{padding:10px;background:#edf6ef;border-radius:9px}.small{font-size:13px;color:#667}h2{font-size:21px}form{margin:9px 0}table{border-collapse:collapse;width:100%}td,th{border-bottom:1px solid #ddd;padding:8px;text-align:left}</style><main><a href="/calendar">← 返回日历领取</a><h1>📅 日历管理</h1>
