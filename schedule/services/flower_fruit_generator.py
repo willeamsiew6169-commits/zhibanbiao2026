@@ -126,6 +126,9 @@ def get_special_name(d):
     返回某公历日期所对应的大日子名称。
     """
 
+    if (d.month, d.day) == (1, 1):
+        return "元旦"
+
     lunar = get_lunar(d)
 
     lm = lunar.month
@@ -180,7 +183,7 @@ def auto_special_days(year, month):
 
         # 十一月十五已准备供花供果，十七继续供奉。
         lunar = get_lunar(d)
-        if name and (lunar.month, lunar.day) != (11, 17):
+        if name and (name == "元旦" or (lunar.month, lunar.day) != (11, 17)):
             prep_date = d - timedelta(days=1)
 
             if prep_date.year == year and prep_date.month == month:
@@ -199,7 +202,7 @@ def auto_special_days(year, month):
         if cleaned:
             prev_day = max(cleaned)
 
-            if day - prev_day == 1:
+            if day - prev_day == 1 and result[day][2] != "元旦前夕":
                 # 前一天已经完整做佛台+供台
                 # 当前这一天不再重复
                 continue

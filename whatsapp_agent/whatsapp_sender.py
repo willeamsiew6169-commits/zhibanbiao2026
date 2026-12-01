@@ -496,6 +496,45 @@ def attach_download_handler(page):
     page.on('download', save_browser_download)
 
 
+def wait_for_startup(context):
+    """Recover only before claiming jobs; never reload a healthy login page."""
+    url = 'https://web.whatsapp.com/'
+    retry_navigation = False
+    LOG.info('等待 WhatsApp Web 登录及聊天列表就绪；网络异常时自动恢复...')
+    while True:
+        try:
+            pages = [p for p in context.pages if not p.is_closed()]
+            matches = [p for p in pages if p.url.startswith(url)]
+            if len(matches) > 1:
+                raise RuntimeError('存在多个 WhatsApp 标签页，请人工关闭多余标签页')
+            if not matches or retry_navigation:
+                page = matches[0] if matches else (pages[0] if pages else context.new_page())
+                retry_navigation = False
+                try:
+                    page.goto(url, wait_until='domcontentloaded', timeout=60000)
+                except PlaywrightTimeoutError:
+                    # Navigation may still finish; inspect readiness before reloading.
+                    LOG.warning('WhatsApp 网页加载超时，继续检查页面状态')
+                except PlaywrightError:
+                    retry_navigation = True
+                    raise
+            ready_page(context)
+            LOG.info('WhatsApp Web 已就绪，开始检查测试消息队列')
+            return
+        except (PlaywrightError, RuntimeError) as exc:
+            LOG.warning('启动阶段暂未就绪；%s 秒后重查：%s', POLL, exc)
+            # A stalled document may need navigation again, but never reload
+            # a loaded QR/login page merely because the chat list is absent.
+            try:
+                matches = [p for p in context.pages if not p.is_closed() and p.url.startswith(url)]
+                if len(matches) == 1:
+                    state = matches[0].evaluate('() => document.readyState')
+                    retry_navigation = state not in ('interactive', 'complete')
+            except PlaywrightError:
+                retry_navigation = True
+            time.sleep(POLL)
+
+
 def main():
     _lock_handle = acquire_single_instance_lock()
     if not URL.startswith('https://') or not TOKEN or not GROUP:
@@ -512,26 +551,7 @@ def main():
             context.on('page', attach_download_handler)
             for existing_page in context.pages:
                 attach_download_handler(existing_page)
-            if not context.pages:
-                page = context.new_page()
-                page.goto('https://web.whatsapp.com/', wait_until='domcontentloaded')
-            elif not any(p.url.startswith('https://web.whatsapp.com/') for p in context.pages):
-                context.pages[0].goto('https://web.whatsapp.com/', wait_until='domcontentloaded')
-            # 登录后自动等待 WhatsApp Web 就绪，不再需要人工按 Enter。
-            # 只在聊天列表出现后才领取任务；人工 SEND + CONFIRM 仍保留。
-            LOG.info('等待 WhatsApp Web 登录及聊天列表就绪（最多 5 分钟）...')
-            login_deadline = time.monotonic() + 300
-            while True:
-                try:
-                    ready_page(context)
-                    LOG.info('WhatsApp Web 已就绪，开始检查测试消息队列')
-                    break
-                except (PlaywrightError, RuntimeError) as exc:
-                    if '弹窗' in str(exc):
-                        LOG.warning('启动时 WhatsApp 弹窗未解除：%s', exc)
-                    if time.monotonic() >= login_deadline:
-                        raise RuntimeError('等待 WhatsApp Web 就绪超时；请检查登录状态') from exc
-                    time.sleep(3)
+            wait_for_startup(context)
             last_morning_completed_date = None
             last_1900_completed_date = None
             last_2200_attempt_date = None

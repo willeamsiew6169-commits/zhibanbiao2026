@@ -186,9 +186,21 @@ def get_special_day_info(date_obj):
     elif key_any in SPECIAL_DAYS:
         info = SPECIAL_DAYS[key_any]
 
+    if (date_obj.month, date_obj.day) == (1, 1):
+        lunar_name = info["name"] if info else None
+        info = {
+            "name": "元旦",
+            "template_type": "buddhist_festival",
+            "start_time": "06:00",
+            "setup_shifu": True,
+            "remove_next_day": True,
+        }
+    else:
+        lunar_name = None
+
     if info:
         result["is_special"] = True
-        result["special_names"] = [info["name"]]
+        result["special_names"] = [info["name"]] + ([lunar_name] if lunar_name else [])
         result["template_type"] = info["template_type"]
         result["start_time"] = info["start_time"]
         result["setup_shifu"] = info["setup_shifu"]

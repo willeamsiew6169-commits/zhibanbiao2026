@@ -1,5 +1,8 @@
 """Advance reservations, independent of onsite attendance."""
 from datetime import datetime
+import re
+import secrets
+import hashlib
 
 from flask import abort, flash, redirect, request, session, url_for
 from psycopg2.extras import RealDictCursor
@@ -31,6 +34,25 @@ def authenticated_volunteer():
     return None
 
 
+def guest_identity(name, phone, secret):
+    name = str(name or '').strip()
+    raw = str(phone or '').strip()
+    if not re.fullmatch(r'[+0-9 ()-]{9,30}', raw):
+        return None
+    digits = ''.join(c for c in raw if c.isascii() and c.isdigit())
+    if digits.startswith('0060'):
+        digits = '0' + digits[4:]
+    elif digits.startswith('60'):
+        digits = '0' + digits[2:]
+    if not 9 <= len(digits) <= 15 or not 2 <= len(name) <= 100:
+        return None
+    return {'id': 'g:' + digits, 'name': name, 'guest': True, 'secret': secret}
+
+
+def guest_hash(person):
+    return hashlib.sha256(person['secret'].encode()).hexdigest() if person.get('guest') else None
+
+
 EVENT_FIELDS = '''
     SELECT e.*, t.name AS team_name, l.name AS location_name, l.maps_url,
         (SELECT COUNT(*) FROM hongfa_registrations r
@@ -49,12 +71,12 @@ def reserve(event_id, person):
         if not event or event['event_date'] < datetime.now(TZ).date():
             return '此安排目前无法提前报名，请查看最新活动。'
         cur.execute('''INSERT INTO hongfa_registrations
-            (event_id,event_date,team_id,volunteer_id,volunteer_name,team_name,location_name,starts_at,ends_at)
-            VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s)
+            (event_id,event_date,team_id,volunteer_id,volunteer_name,team_name,location_name,starts_at,ends_at,guest_owner_hash)
+            VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)
             ON CONFLICT (volunteer_id,event_date) WHERE status='active' DO NOTHING
             RETURNING id''',
             (event_id, event['event_date'], event['team_id'], person['id'], person['name'], event['team_name'],
-             event['location_name'], event['starts_at'], event['ends_at']))
+             event['location_name'], event['starts_at'], event['ends_at'], guest_hash(person)))
         return '报名成功。' if cur.fetchone() else '您当天已有弘法报名。请先取消该报名，再选择其他活动。'
 
 
@@ -73,6 +95,14 @@ def register_registrations(bp, actor, render, csrf_token, valid_csrf):
                 else:
                     session.pop('hongfa_registration_person', None)
                     flash('编号或 PIN 不正确。', 'hongfa_registration')
+            elif action == 'guest_login':
+                secret = session.get('hongfa_guest_browser_secret') or secrets.token_urlsafe(32)
+                person = guest_identity(request.form.get('guest_name'), request.form.get('phone'), secret)
+                if person:
+                    session['hongfa_guest_browser_secret'] = secret
+                    session['hongfa_registration_person'] = person
+                else:
+                    flash('请输入有效姓名及手机号码。', 'hongfa_registration')
             elif not person:
                 abort(403)
             elif action == 'logout':
@@ -85,8 +115,8 @@ def register_registrations(bp, actor, render, csrf_token, valid_csrf):
             elif action == 'cancel':
                 cancelled = db_query('''UPDATE hongfa_registrations r SET status='cancelled',ended_at=now()
                     FROM hongfa_events e WHERE e.id=r.event_id AND e.closed_at IS NULL
-                    AND r.id=%s AND r.volunteer_id=%s AND r.status='active' AND r.event_date>=%s RETURNING r.id''',
-                    (request.form.get('registration_id', type=int), person['id'], datetime.now(TZ).date()),
+                    AND r.id=%s AND r.volunteer_id=%s AND r.guest_owner_hash IS NOT DISTINCT FROM %s AND r.status='active' AND r.event_date>=%s RETURNING r.id''',
+                    (request.form.get('registration_id', type=int), person['id'], guest_hash(person), datetime.now(TZ).date()),
                     fetchone=True)
                 flash('已取消报名。' if cancelled else '此报名无法取消。', 'hongfa_registration')
             else:
@@ -95,26 +125,25 @@ def register_registrations(bp, actor, render, csrf_token, valid_csrf):
 
         rows, mine = [], []
         today = datetime.now(TZ).date()
-        if person:
-            rows = db_query(EVENT_FIELDS + ' WHERE ' + BOOKABLE + ' ORDER BY e.event_date,e.starts_at,t.name',
-                            (today,), fetchall=True) or []
-            mine = db_query('''SELECT r.*, e.closed_at FROM hongfa_registrations r
-                JOIN hongfa_events e ON e.id=r.event_id WHERE r.volunteer_id=%s
-                ORDER BY r.event_date DESC, r.id DESC''', (person['id'],), fetchall=True) or []
-            team_ids = sorted({row['team_id'] for row in rows})
-            leaders = db_query('''SELECT team_id,volunteer_id FROM hongfa_roles
-                WHERE team_id=ANY(%s) AND role='leader' AND active=true ORDER BY volunteer_id''',
-                (team_ids,), fetchall=True) or []
-            names = {}
-            for leader in leaders:
-                vid = leader['volunteer_id']
-                if vid not in names:
-                    names[vid] = volunteer_name(find_volunteer(vid) or {}, vid)
-            by_team = {}
-            for leader in leaders:
-                by_team.setdefault(leader['team_id'], []).append(names[leader['volunteer_id']])
-            for row in rows:
-                row['leaders'] = '、'.join(by_team.get(row['team_id'], ())) or '待定'
+        rows = db_query(EVENT_FIELDS + ' WHERE ' + BOOKABLE + ' ORDER BY e.event_date,e.starts_at,t.name',
+                        (today,), fetchall=True) or []
+        mine = db_query('''SELECT r.*, e.closed_at FROM hongfa_registrations r
+            JOIN hongfa_events e ON e.id=r.event_id WHERE r.volunteer_id=%s AND r.guest_owner_hash IS NOT DISTINCT FROM %s
+            ORDER BY r.event_date DESC, r.id DESC''', (person['id'], guest_hash(person)), fetchall=True) or [] if person else []
+        team_ids = sorted({row['team_id'] for row in rows})
+        leaders = db_query('''SELECT team_id,volunteer_id FROM hongfa_roles
+            WHERE team_id=ANY(%s) AND role='leader' AND active=true ORDER BY volunteer_id''',
+            (team_ids,), fetchall=True) or []
+        names = {}
+        for leader in leaders:
+            vid = leader['volunteer_id']
+            if vid not in names:
+                names[vid] = volunteer_name(find_volunteer(vid) or {}, vid)
+        by_team = {}
+        for leader in leaders:
+            by_team.setdefault(leader['team_id'], []).append(names[leader['volunteer_id']])
+        for row in rows:
+            row['leaders'] = '、'.join(by_team.get(row['team_id'], ())) or '待定'
         return render(PUBLIC_PAGE, person=person, rows=rows, mine=mine, today=today, labels=LABELS,
                       booked={r['event_date'] for r in mine if r['status']=='active'}, csrf=csrf_token())
 
@@ -154,7 +183,7 @@ def register_registrations(bp, actor, render, csrf_token, valid_csrf):
             (event_id, who['secretary'], who['team_ids']), fetchall=True) or []
         return render('''<div class="card"><h2>报名及出席名单</h2>
             <h3>报名记录</h3>
-            {% for r in rows %}<div class="hf-event">{{r.volunteer_name}} · {{r.volunteer_id}} ·
+            {% for r in rows %}<div class="hf-event">{{r.volunteer_name}} · {{"普通佛友" if r.volunteer_id.startswith("g:") else r.volunteer_id}} ·
             {{r.event_date}} · {{r.team_name}} · {{r.location_name}} ·
             {{labels[r.status]}}</div>{% else %}<p>暂无报名。</p>{% endfor %}</div>
             {% if attendance is not none %}<div class="card"><h2>实际出席（{{attendance|length}} 人）</h2>
@@ -182,10 +211,15 @@ PUBLIC_PAGE = '''
   </div>
   <label for="hf-register-pin">PIN</label>
   <input id="hf-register-pin" name="pin" type="password" autocomplete="current-password" required>
-  <button name="action" value="login">登录</button>
-</form>
+  <button name="action" value="login">义工登录</button>
+</form><hr><h3>普通佛友报名（无需编号）</h3>
+<form method="post"><input type="hidden" name="csrf_token" value="{{csrf}}">
+<label>姓名<input name="guest_name" maxlength="100" required></label>
+<label>手机号码<input name="phone" type="tel" maxlength="30" required></label>
+<p>请使用本人手机号码。取消报名须使用原报名浏览器，请勿清除网站资料。</p>
+<button name="action" value="guest_login">普通佛友报名</button></form>
 {% else %}
-<p>{{person.name}} · {{person.id}}</p>
+<p>{{person.name}} · {{"普通佛友" if person.guest else person.id}}</p>
 <p>无需提前报名也可到现场扫码签到。</p>
 <form method="post"><input type="hidden" name="csrf_token" value="{{csrf}}"><button name="action" value="logout">退出报名账号</button></form>
 </div><div class="card"><h2>我的报名</h2>
@@ -198,19 +232,19 @@ PUBLIC_PAGE = '''
     <button name="action" value="cancel">取消报名</button>
   </form>{% endif %}
 </div>{% else %}<p>暂无报名。</p>{% endfor %}
-</div><div class="card"><h2>可报名弘法安排</h2>
+{% endif %}</div><div class="card"><h2>可报名弘法安排</h2>
 {% for e in rows %}
 <div class="hf-event">
   <b>{{e.event_date}} · {{e.team_name}}</b>
   <div>负责人 {{e.leaders}}</div>
   <div>{{e.location_name}} {% if e.maps_url and e.maps_url.lower().startswith('https://') %}<a href="{{e.maps_url}}" target="_blank" rel="noopener noreferrer">查看地图</a>{% endif %}</div>
   <div>{{(e.starts_at|string)[:5]}}–{{(e.ends_at|string)[:5]}} · 已报名 {{e.registrations}} 人</div>
-  {% if e.event_date not in booked %}
+  {% if not person %}<p>请先在上方选择报名身份。</p>{% elif e.event_date not in booked %}
   <form method="post">
     <input type="hidden" name="csrf_token" value="{{csrf}}">
     <input type="hidden" name="event_id" value="{{e.id}}">
     <button name="action" value="reserve">报名</button>
   </form>{% else %}<p>您当天已有报名</p>{% endif %}
 </div>{% else %}<p>暂无开放报名的活动。</p>{% endfor %}
-{% endif %}</div>
+</div>
 '''

@@ -324,6 +324,10 @@ def _close_previous_roles(cur, volunteer_id, new_role):
         # Preserve existing parallel duty/offering-table permission.
         if {old, new_role} == {"值班", "供台"}:
             continue
+        # 不同岗位在15分钟内连续签到，保留各自记录；超过则沿用旧转换规则。
+        start = time_to_minutes(row.get("start_time"))
+        if old != new_role and start is not None and 0 <= minute - start <= 15:
+            continue
         cutoff = _role_cutoff_minutes(cur, row)
         _close_attendance_row(cur, row, min(minute, cutoff) if cutoff is not None else minute,
                               "系统转换岗位自动结束")
