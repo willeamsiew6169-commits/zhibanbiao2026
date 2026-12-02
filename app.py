@@ -379,6 +379,20 @@ PAGE = """
     @media(max-width:700px){.admin-corner{top:10px;right:12px}.admin-corner .admin-small-btn{font-size:12px!important;padding:6px 10px!important;}}
 
 
+    /* 今日工作安排：独立卡片，仅影响个人排班展示。 */
+    #personBox .today-duty-heading{font-size:24px;font-weight:800;margin:16px 0 10px;color:#145b37}
+    #personBox .today-duty-list{display:grid;gap:10px;margin:0 0 12px}
+    #personBox .today-duty-card{background:#f4fff7;border:1px solid #a6d6b3;border-left:6px solid #278653;border-radius:12px;padding:14px 16px;color:#24352b;line-height:1.4}
+    #personBox .today-duty-card.orange{background:#fff0df;border-color:#e9b77e;border-left-color:#e58b28}
+    #personBox .today-duty-card.yellow{background:#fff8d6;border-color:#e4ce77;border-left-color:#d4ad24}
+    #personBox .today-duty-top{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:8px}
+    #personBox .today-duty-name{font-size:23px;font-weight:800;overflow-wrap:anywhere}
+    #personBox .today-duty-time{font-size:25px;font-weight:800;margin-top:7px;color:#26332b;overflow-wrap:anywhere}
+    #personBox .today-duty-status{font-size:15px;font-weight:700;background:#e5e7eb;color:#374151;border-radius:20px;padding:4px 10px}
+    #personBox .today-duty-status.active{background:#d1fae5;color:#065f46}
+    #personBox .today-duty-status.auto{background:#ffedd5;color:#92400e}
+    @media(max-width:700px){ #personBox .today-duty-card{padding:12px}#personBox .today-duty-name{font-size:21px}#personBox .today-duty-time{font-size:22px}}
+
     /* 签到岗位：手机整行大按钮，查询成功后直接显示。 */
     .signin-role-list{display:grid;gap:14px;margin:12px 0 18px}
     .signin-role-button{display:block;width:100%;min-height:86px;padding:16px 20px;
@@ -388,7 +402,7 @@ PAGE = """
     .signin-role-button:active{transform:scale(.99)}
     .signin-role-button:focus-visible{outline:4px solid #ffb703;outline-offset:3px}
     .signin-role-button .role-time{display:block;font-size:17px;font-weight:700;color:#345}
-    .signin-role-button .role-action{display:block;font-size:19px;color:#087b3e}
+    .signin-role-button .role-action{display:block;margin-top:12px;padding:10px 12px;border-radius:12px;background:#116b39;color:#fff;font-size:19px;font-weight:900;text-align:center}
     @media(max-width:700px){.signin-role-button{min-height:104px;font-size:26px;padding:19px 17px}}
     .signin-action-hint{margin:0 0 12px;color:#245b3a;font-size:17px;font-weight:700;line-height:1.5}
     .center { text-align:center; }
@@ -604,7 +618,7 @@ PAGE = """
     .signin-modal-hint{margin:0 0 12px;color:#245b3a;font-size:18px;font-weight:700;line-height:1.5;text-align:center}
     .signin-modal-choice{display:block;width:100%;border:2px solid #16834a;background:#e5f8ed;color:#115d35;border-radius:16px;text-align:left;padding:17px;margin:12px 0;font-size:21px;font-weight:800;cursor:pointer}
     .signin-modal-choice .shift-details{display:block;font-size:17px;font-weight:600;margin-top:5px}
-    .signin-modal-choice .role-action{display:block;margin-top:8px;color:#087b3e;font-size:19px;font-weight:900}
+    .signin-modal-choice .role-action{display:block;margin-top:12px;padding:10px 12px;border-radius:12px;background:#116b39;color:#fff;font-size:19px;font-weight:900;text-align:center}
     .signin-modal-cancel{display:block;width:100%;min-height:48px;background:#fff;color:#495057;border:1px solid #8b949e;border-radius:14px;padding:11px 13px;font-size:18px;font-weight:600;cursor:pointer;margin-top:12px}
     .signin-modal-cancel:hover{background:#f3f5f6}
     .signin-modal-cancel:focus-visible{outline:3px solid #68737d;outline-offset:2px}
@@ -1199,18 +1213,25 @@ async function lookupVolunteer() {
     }
 
     if (data.today_assignments && data.today_assignments.length > 0) {
-      html += `<br><hr><b>${TXT.today_duties}</b>`;
+      const escapeDutyText = value => String(value ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+      html += `<hr><div class="today-duty-heading">${escapeDutyText(TXT.today_duties)}</div><div class="today-duty-list">`;
       data.today_assignments.forEach(a => {
         const mark = a.state === "completed" ? (a.auto_signed_out ? "⚠️ " + TXT.duty_auto_out : "✅ " + TXT.duty_completed) :
                      a.state === "active" ? "🟢 " + TXT.duty_active : "🕒 " + TXT.duty_pending;
-        html += `
-          <div style="margin-top:10px;">
-            ${mark}<br>
-            ${TXT.duty_place}：<b>${a.assigned_place || "-"}</b><br>
-            ${TXT.duty_role}：${(window.ROLE_LABELS || {})[a.role] || a.role || "-"}<br>
-            ${(a.start_time || a.end_time) ? `<br>${TXT.duty_time}：${a.start_time || "-"} ～ ${a.end_time || "-"}` : ""}
+        const statusClass = a.state === 'active' ? 'active' : (a.state === 'completed' && a.auto_signed_out ? 'auto' : '');
+        const start = formatListTime(a.start_time);
+        const end = formatListTime(a.end_time);
+        const match = start.match(/^(\\d{1,2}):(\\d{2})(am|pm)$/i);
+        const minutes = match ? (Number(match[1]) % 12 + (match[3].toLowerCase() === 'pm' ? 12 : 0))*60 + Number(match[2]) : -1;
+        const tone = a.role === '值班' && minutes >= 600 && minutes < 840 ? 'orange' : a.role === '值班' && minutes >= 840 && minutes < 1080 ? 'yellow' : '';
+        const role = (window.ROLE_LABELS || {})[a.role] || a.role || '-';
+        const title = a.assigned_place && a.assigned_place !== a.role && a.assigned_place !== role ? `${a.assigned_place} · ${role}` : role;
+        html += `<div class="today-duty-card ${tone}">
+          <div class="today-duty-top"><span class="today-duty-name">${escapeDutyText(title)}</span><span class="today-duty-status ${statusClass}">${escapeDutyText(mark)}</span></div>
+          ${(start || end) ? `<div class="today-duty-time">${escapeDutyText(start || '-')} ～ ${escapeDutyText(end || '-')}</div>` : ''}
           </div>`;
       });
+      html += '</div>';
     } else {
       html += `<br><hr><b style="color:#b02a37;">${TXT.no_formal_duty}</b>`;
     }
@@ -1710,6 +1731,18 @@ window.addEventListener("load", function() {
       }
     });
   });
+
+  // 手机首次打开签到首页：定位编号区域，不主动弹出键盘。
+  const navigation = performance.getEntriesByType('navigation')[0];
+  if (window.matchMedia('(max-width:700px)').matches &&
+      !signinSuccessNotice && !document.querySelector('[data-vol-result], .alert-danger') &&
+      !window.location.hash && !window.location.search &&
+      (!navigation || navigation.type === 'navigate') &&
+      !volunteerIdInput.value.trim() &&
+      (document.activeElement === document.body || document.activeElement === document.documentElement) &&
+      window.scrollY < 10) {
+    document.getElementById('signinFormCard').scrollIntoView({block:'start', behavior:'instant'});
+  }
 
   toggleCardNo();
   document.getElementById('card_no').addEventListener('input', function() {

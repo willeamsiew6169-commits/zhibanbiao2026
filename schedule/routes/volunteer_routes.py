@@ -40,6 +40,22 @@ from schedule.volunteer_templates import (
     VOLUNTEER_PREBOOK_HTML,
 )
 
+def _daily_duty_background(static_folder, today):
+    """Rotate JPG/JPEG files by Malaysia calendar day; no database writes."""
+    if not static_folder:
+        return None
+    try:
+        with os.scandir(os.path.join(static_folder, "images")) as entries:
+            names = sorted(
+                (entry.name for entry in entries
+                 if entry.is_file() and entry.name.lower().endswith((".jpg", ".jpeg"))),
+                key=lambda name: (name.casefold(), name),
+            )
+    except OSError:
+        return None
+    return "images/" + names[today.toordinal() % len(names)] if names else None
+
+
 def signup_has_formal_assignment(cur, signup_id):
     """Only an active assignment locks volunteer self-service changes."""
     cur.execute("""
@@ -2948,8 +2964,8 @@ def volunteer_day_schedule():
         _safe = html.escape(_line)
         styled_lines.append(f'<span class="{_cls}">{_safe}</span>' if _cls else _safe)
     styled_text = Markup("\n".join(styled_lines))
-    # 星期一到星期日固定轮换；以马来西亚当天为准，不影响查看的排班日期。
-    background_index = malaysia_today().weekday() + 1
+    from flask import current_app
+    background_file = _daily_duty_background(current_app.static_folder, malaysia_today())
 
     return render_template_string("""
     <!doctype html><html lang="zh"><head><meta charset="utf-8">
@@ -2981,8 +2997,10 @@ def volunteer_day_schedule():
         background:#fff9ee;font-family:inherit;color:#344037}
       .notice-sheet::before{content:"";position:absolute;inset:0;z-index:-1;
         border-radius:inherit;pointer-events:none;
+        {% if background_file %}
         background-image:linear-gradient(rgba(255,249,238,.93),rgba(255,249,238,.93)),
-          url("{{ url_for('static',filename='images/duty_bg_' ~ background_index ~ '.jpg') }}");
+          url("{{ url_for('static',filename=background_file) }}");
+        {% endif %}
         background-position:center top;background-size:100% auto;background-repeat:no-repeat}
       .notice-sheet span[class^="role-"]{font-weight:800;font-size:1.17em;line-height:1.9}
       .role-clean{color:#087966}.role-altar{color:#6b3fa0}
@@ -3011,7 +3029,7 @@ def volunteer_day_schedule():
       <div class="footer"><a class="link secondary" href="/volunteer">⬅ 返回义工首页</a></div>
     </main></body></html>
     """, signup_date=signup_date, published=published, styled_text=styled_text,
-         background_index=background_index)
+         background_file=background_file)
 
 @schedule_bp.route("/volunteer/monthly_signup_list")
 def volunteer_monthly_signup_list():

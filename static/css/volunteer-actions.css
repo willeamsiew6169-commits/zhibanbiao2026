@@ -72,3 +72,14 @@
     .vol-dialog-actions button { flex: 1 1 0; width: auto; margin: 0; padding: 8px; }
     .vol-dialog-actions .vol-action-status { flex-basis: 100%; }
 }
+
+/* Desktop signup buttons only; preserve the mobile action dock. */
+@media (width > 700px) and (pointer: fine) {
+    #daily_signup_form .vol-action-dock > button.btn-tool,
+    form[action="/volunteer/prebook"] .vol-action-dock > button.btn-tool {
+        width: 100%;
+        min-height: 80px;
+        font-size: 28px;
+        font-weight: 700;
+    }
+}
