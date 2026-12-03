@@ -683,14 +683,19 @@ def admin_report():
         or ""
     ).strip()
 
+    from volunteer_tool_access import main_calendar_admin, grant_main_calendar_admin
     t = get_text()
 
     if request.method == "GET" and not pin:
-        return redirect(url_for("index"))
-
-    if pin != ADMIN_PIN:
+        if not main_calendar_admin():
+            return redirect(url_for("index"))
+        pin = ADMIN_PIN  # Existing administrator tools still require their legacy PIN parameter.
+    elif pin != ADMIN_PIN:
+        session.pop('main_calendar_admin_until', None)
         flash(t["admin_pin_wrong"], "bad")
         return redirect(url_for("index"))
+    else:
+        grant_main_calendar_admin()
 
     policies = get_signin_policies()
     # 日历模块异常或尚未建表时，不影响管理员其他工具。
@@ -821,7 +826,8 @@ def admin_report():
         {% else %}
         <p class="admin-desc">尚未建立日历年度。</p>
         {% endif %}
-        <a class="btn-tool btn-primary" href="/calendar" style="margin-top:12px;">📋 进入日历管理（库存／名单／新年度）</a>
+        <a class="btn-tool btn-primary" href="/calendar/admin#collection-report" style="margin-top:12px;">📋 查看日历领取报告（已领／未领）</a>
+        <a class="btn-tool btn-secondary" href="/calendar/admin" style="margin-top:12px;">📦 日历库存及年度管理</a>
     </div>
 
     <a class="admin-home-float" href="/">🏠 {{ t["back_home"] }}</a>

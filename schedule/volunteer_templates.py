@@ -327,7 +327,7 @@ body { background-color: #F0F8F1 !important; }
 
         </div>
 
-        <a href="/volunteer/day_schedule?date={{ default_date }}"
+        <a href="/volunteer/day_schedule"
            class="btn-tool btn-blue btn-full"
            style="display:flex;justify-content:center;text-align:center;margin:0 0 20px;font-size:25px;">
             📋 查看完整值班表

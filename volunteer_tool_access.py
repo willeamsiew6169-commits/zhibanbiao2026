@@ -1,11 +1,23 @@
 """Scoped volunteer authentication for the three homepage tools."""
 import hashlib
 import time
-from flask import request, session, redirect, render_template_string, jsonify, abort
+from flask import request, session, redirect, render_template_string, jsonify, abort, current_app
 from attendance_service import find_volunteer, verify_pin_for_volunteer
 
 TARGETS = {'reading':'/reading', 'calendar':'/calendar', 'xfz':'/xfz'}
 KEY = 'volunteer_tool_access'
+
+def main_calendar_admin():
+    """Short-lived grant issued only after successful main administrator PIN validation."""
+    key = current_app.secret_key
+    return bool(key and key != 'change-this-simple-secret' and
+                session.get('main_calendar_admin_until', 0) > time.time())
+
+
+def grant_main_calendar_admin():
+    if current_app.secret_key and current_app.secret_key != 'change-this-simple-secret':
+        session['main_calendar_admin_until'] = time.time() + 900
+
 
 def identity(tool):
     grant = session.get(KEY) or {}
@@ -56,6 +68,7 @@ def install(app):
         if request.endpoint == 'index':
             session.pop(KEY,None)
             session.pop('calendar_admin',None)
+            session.pop('main_calendar_admin_until',None)
         tool = request.blueprint if request.blueprint in TARGETS else ('reading' if request.endpoint=='download_reading' else None)
         if not tool: return None
         # Existing check-in calendar reminder independently verifies ID and PIN;
@@ -63,6 +76,10 @@ def install(app):
         if request.endpoint in ('calendar.lookup','calendar.personal') and not identity('calendar'):
             if request.form.get('number') and request.form.get('pin'): return None
         if request.endpoint == 'calendar.quick_toggle': return None
+        if request.endpoint in ('calendar.admin_page', 'calendar.action') and main_calendar_admin():
+            return None
+        if request.endpoint == 'calendar.admin_page' and not identity('calendar'):
+            return redirect('/admin_report')
         if identity(tool): return None
         if request.method=='GET' and request.path.rstrip('/')==TARGETS[tool]:
             return redirect('/tool-login/'+tool)

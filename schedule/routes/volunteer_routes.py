@@ -19,7 +19,7 @@ from schedule.helpers import (
 from lunar_rules import get_special_day_info
 from schedule.constants import ROLE_TEXT, TIME_OPTIONS
 from schedule.services.quote_service import get_daily_dharma
-from schedule.services.settings_service import is_schedule_setting_on, current_meal_event_date, is_meal_festival_day
+from schedule.services.settings_service import is_schedule_setting_on, current_meal_event_date, is_meal_festival_day, get_schedule_setting
 
 from schedule.builders.schedule_builder import sync_schedule_after_signup_change
 from schedule.builders.time_utils import time_to_minutes, malaysia_today, malaysia_now
@@ -2802,30 +2802,28 @@ def volunteer_cancel_signup(signup_id):
     """, row=row, sync_failed=sync_failed, zh=get_lang() == 'zh',
         role_name=ROLE_TEXT.get(row["role"], {}).get(get_lang(), row["role"]))
 
+def _default_roster_date(now):
+    """Use the administrator's roster display switch, not the signup default."""
+    switch_time = get_schedule_setting("default_day_switch_time", "18:00")
+    try:
+        hour, minute = map(int, switch_time.split(":"))
+        change_time = now.replace(hour=hour, minute=minute, second=0, microsecond=0)
+    except (AttributeError, TypeError, ValueError):
+        change_time = now.replace(hour=18, minute=0, second=0, microsecond=0)
+    return now.date() + timedelta(days=1) if now >= change_time else now.date()
+
+
 @schedule_bp.route("/volunteer/today_schedule")
 def volunteer_today_schedule():
-
-    now = malaysia_now()
-
-    if now.hour >= 19:
-        target_date = (now + timedelta(days=1)).strftime("%Y-%m-%d")
-    else:
-        target_date = now.strftime("%Y-%m-%d")
-
-    return redirect(url_for(
-        "schedule.volunteer_day_schedule",
-        date=target_date
-    ))
+    return redirect(url_for("schedule.volunteer_day_schedule"))
 
 @schedule_bp.route("/volunteer/day_schedule")
 def volunteer_day_schedule():
     """义工只读电子通告；复用现有正式值班表来源，不修改排班或发送。"""
     from html import escape
 
-    # 未指定日期时，19:00 后默认查看明天；明确选择的日期保持不变。
-    now = malaysia_now()
-    default_schedule_date = (now.date() + timedelta(days=1)) if now.hour >= 19 else now.date()
-    signup_date = request.args.get("date", "").strip() or str(default_schedule_date)
+    # 默认日期与负责人一致；明确选择的日期保持不变。
+    signup_date = request.args.get("date", "").strip() or str(_default_roster_date(malaysia_now()))
     try:
         selected_day = datetime.strptime(signup_date, "%Y-%m-%d").date()
         if selected_day.year < 2020 or selected_day.year > 2100:

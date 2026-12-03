@@ -5,7 +5,7 @@ from psycopg2.extras import RealDictCursor
 from db import get_conn, db_query
 from utils import MY_TZ
 from attendance_service import find_volunteer, verify_pin_for_volunteer
-from volunteer_tool_access import identity
+from volunteer_tool_access import identity, main_calendar_admin
 
 calendar_bp = Blueprint('calendar', __name__)
 
@@ -28,7 +28,7 @@ def _identity(number):
 
 
 def _admin():
-    return session.get('calendar_admin') is True
+    return main_calendar_admin() or session.get('calendar_admin') is True
 
 
 def _reply(ok, msg, **extra):
@@ -142,7 +142,7 @@ def admin_page():
     claimed = {r['volunteer_id'] for r in records if r['status'] == 'claimed'}
     pending = [v for v in volunteers if v['id'] not in claimed]
     return render_template_string(ADMIN, years=years, campaign=c, selected=selected, stock=stock,
-                                  records=records, moves=moves, pending=pending, tz=MY_TZ)
+                                  records=records, moves=moves, pending=pending, tz=MY_TZ, main_admin=main_calendar_admin())
 
 
 @calendar_bp.route('/calendar/admin/action', methods=['POST'])
@@ -224,11 +224,11 @@ el('success').addEventListener('cancel',e=>e.preventDefault());el('done').onclic
 lookup();
 </script>{% else %}<p>目前未开放日历领取。</p>{% endif %}</div></html>'''
 
-ADMIN = '''<!doctype html><html lang="zh"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>日历管理</title><style>body{font-family:Arial,"Microsoft YaHei",sans-serif;background:#f4f7f3;margin:0;padding:16px;color:#25372a}main{max-width:1000px;margin:auto}.card{background:white;border-radius:14px;padding:18px;margin:14px 0}input,button,select{font-size:17px;padding:10px;border:1px solid #ccd5cb;border-radius:9px;margin:4px}button{background:#258c4a;color:white;border:0;cursor:pointer}.names{display:grid;grid-template-columns:repeat(auto-fill,minmax(145px,1fr));gap:8px}.person{padding:10px;background:#edf6ef;border-radius:9px}.small{font-size:13px;color:#667}h2{font-size:21px}form{margin:9px 0}table{border-collapse:collapse;width:100%}td,th{border-bottom:1px solid #ddd;padding:8px;text-align:left}</style><main><a href="/calendar">← 返回日历领取</a><h1>📅 日历管理</h1>
+ADMIN = '''<!doctype html><html lang="zh"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>日历管理</title><style>body{font-family:Arial,"Microsoft YaHei",sans-serif;background:#f4f7f3;margin:0;padding:16px;color:#25372a}main{max-width:1000px;margin:auto}.card{background:white;border-radius:14px;padding:18px;margin:14px 0}input,button,select{font-size:17px;padding:10px;border:1px solid #ccd5cb;border-radius:9px;margin:4px}button{background:#258c4a;color:white;border:0;cursor:pointer}.names{display:grid;grid-template-columns:repeat(auto-fill,minmax(145px,1fr));gap:8px}.person{padding:10px;background:#edf6ef;border-radius:9px}.small{font-size:13px;color:#667}h2{font-size:21px}form{margin:9px 0}table{border-collapse:collapse;width:100%}td,th{border-bottom:1px solid #ddd;padding:8px;text-align:left}</style><main>{% if main_admin %}<a href="/admin_report">← 返回主管理员</a>{% else %}<a href="/calendar">← 返回日历领取</a>{% endif %}<h1>📅 日历管理</h1>
 <div class="card"><h2>开启新年度</h2><form method="post" action="/calendar/admin/action"><input type="hidden" name="op" value="new"><input type="number" name="year" min="2026" max="2200" placeholder="年度，如2027" required><input type="number" name="quantity" min="0" placeholder="初始库存" required><button onclick="return confirm('确定开启新年度？当前年度会关闭。')">开启年度</button></form></div>
 {% if campaign %}<div class="card"><form method="get"><select name="year" onchange="this.form.submit()">{% for y in years %}<option value="{{y.year}}" {% if y.year==selected %}selected{% endif %}>{{y.year}}年</option>{% endfor %}</select></form><h2>{{selected}}年　{{'🟢 开放' if campaign.is_open else '🔴 已关闭'}}</h2><h2>📦 剩余 {{stock}} 本</h2><p>初始 {{campaign.initial_stock}} 本 · 已领取 {{records|selectattr('status','equalto','claimed')|list|length}} 人 · 未领取 {{pending|length}} 人</p><form method="post" action="/calendar/admin/action"><input type="hidden" name="op" value="toggle"><input type="hidden" name="year" value="{{selected}}"><button>{{'🔒 关闭领取' if campaign.is_open else '🟢 重新开放'}}</button></form></div>
 <div class="card"><h2>📦 库存与发放</h2><form method="post" action="/calendar/admin/action"><input type="hidden" name="year" value="{{selected}}"><select name="op"><option value="restock">补充库存</option><option value="friend">佛友领取（无需姓名）</option><option value="outreach">弘法领出</option><option value="return">弘法归还</option></select><input name="number" placeholder="弘法义工完整编号 CHE-208"><input name="quantity" type="number" min="1" placeholder="本数" required><input name="note" placeholder="备注（可选）"><button>确认登记</button></form><p class="small">弘法领出与归还须填写义工编号；归还不能超过该义工未归还数量。</p></div>
-<div class="card"><h2>🟢 已领取</h2><div class="names">{% for r in records if r.status=='claimed' %}<div class="person">{{r.volunteer_name}}<div class="small">{{r.volunteer_id}}</div><form method="post" action="/calendar/admin/action" onsubmit="return confirm('确定撤销登记并退回1本库存？')"><input type="hidden" name="op" value="reset"><input type="hidden" name="year" value="{{selected}}"><input type="hidden" name="number" value="{{r.volunteer_id}}"><button>撤销</button></form></div>{% endfor %}</div></div>
-<div class="card"><h2>🟠 未领取（{{pending|length}}）</h2><div class="names">{% for v in pending %}<div class="person">{{v.name}}<div class="small">{{v.id}}</div></div>{% endfor %}</div></div>
+<div class="card" id="collection-report"><h2>🟢 已领取（{{records|selectattr('status','equalto','claimed')|list|length}} 人）</h2><p><a href="#pending-report">查看未领取名单 ↓</a></p><div class="names">{% for r in records if r.status=='claimed' %}<div class="person">{{r.volunteer_name}}<div class="small">{{r.volunteer_id}}</div><form method="post" action="/calendar/admin/action" onsubmit="return confirm('确定撤销登记并退回1本库存？')"><input type="hidden" name="op" value="reset"><input type="hidden" name="year" value="{{selected}}"><input type="hidden" name="number" value="{{r.volunteer_id}}"><button>撤销</button></form></div>{% endfor %}</div></div>
+<div class="card" id="pending-report"><h2>🟠 未领取（{{pending|length}}）</h2><div class="names">{% for v in pending %}<div class="person">{{v.name}}<div class="small">{{v.id}}</div></div>{% endfor %}</div></div>
 <div class="card"><h2>📋 最近库存记录</h2><table><tr><th>时间</th><th>类别</th><th>数量变化</th><th>义工</th></tr>{% for m in moves %}<tr><td>{{m.created_at.astimezone(tz).strftime('%m/%d %H:%M') if tz else m.created_at}}</td><td>{{m.kind}}</td><td>{{m.quantity}}</td><td>{{m.volunteer_name or ''}}</td></tr>{% endfor %}</table></div>
 {% endif %}</main></html>'''
