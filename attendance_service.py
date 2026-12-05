@@ -274,22 +274,25 @@ def _altar_cutoff_minutes(duty_date):
     return 8 * 60 if info.get("template_type") in ("lunar_1_15", "buddhist_festival") else 10 * 60
 
 
-def _duty_group_signin_allowed(assignments, selected, now=None):
-    """No early-arrival limit for duty; preserve the existing final 30-minute cutoff."""
-    now = now or malaysia_now()
+def duty_signin_cutoff_minutes(assignments, selected):
+    """Short or continuous duty may check in until the group ends."""
     group = same_role_contiguous_group(assignments, selected)
     ends = [time_to_minutes(a.get("end_time")) for a in group]
     if not ends or any(end is None for end in ends):
-        return False
+        return None
     starts = [time_to_minutes(a.get("start_time")) for a in group]
-    if any(start is None for start in starts):
-        return False
-    minute = now.hour * 60 + now.minute
-    return minute < max(ends) - 30
+    if any(start is None for start in starts) or any(end <= start for start, end in zip(starts, ends)):
+        return None
+    return max(ends) if len(group) > 1 or max(ends) - min(starts) <= 60 else max(ends) - 30
+
+def _duty_group_signin_allowed(assignments, selected, now=None):
+    now = now or malaysia_now()
+    cutoff = duty_signin_cutoff_minutes(assignments, selected)
+    return cutoff is not None and now.hour * 60 + now.minute < cutoff
 
 
 def eligible_duty_assignment_ids(assignments):
-    """IDs of duty segments that still have at least 30 minutes remaining."""
+    """IDs of duty segments within their applicable check-in window."""
     duty = [a for a in assignments if a.get("role") == "值班"
             and a.get("id") is not None and not a.get("display_only")
             and a.get("status") != "cancelled"]
@@ -404,7 +407,7 @@ def sign_in(volunteer_id: str, pin: str, role: str, card_no: str = "", assignmen
             return False, f"{volunteer['姓名']} 今天的正式排班已经全部完成。"
 
         if role == "值班" and int(selected["id"]) not in available:
-            return False, "本轮值班尚未开放、已经签到或距离结束不足30分钟。"
+            return False, "本轮值班尚未开放、已经签到或已超过签到截止时间。"
 
         # A closed earlier duty shift must not block a newly added adjacent shift.
         # Keep completed segments out of this new check-in's grouping and logs.

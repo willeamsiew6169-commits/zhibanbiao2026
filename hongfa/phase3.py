@@ -336,10 +336,27 @@ def register_phase3(bp, actor, render, csrf_token, valid_csrf):
     def event_attendance(who,event_id):
         e=event(event_id,who)
         rows=load_event_attendance(event_id)
-        return page('''<div class="card"><h2>👥 {{e.team_name}}｜{{e.event_date}}</h2>
-          <p>实际出席 {{rows|length}} 人</p>
-          {% for a in rows %}<p>{{a.volunteer_id or a.guest_name}}｜{{a.check_in_at}} → {{a.check_out_at or '未签退'}}{% if a.checkin_operator %}｜{{'负责人本人签到' if a.checkin_operator==a.volunteer_id else '负责人代签到：' ~ a.checkin_operator}}{% endif %}
-          {% if a.check_out_at %}｜{{a.hours}} 小时{% endif %}</p>{% else %}<p>暂无签到。</p>{% endfor %}
+        leaders={str(r['volunteer_id']).upper() for r in (db_query(
+            "SELECT volunteer_id FROM hongfa_roles WHERE team_id=%s AND role='leader' AND active=true",
+            (e['team_id'],),fetchall=True) or [])}
+        def display_time(value):
+            if not value:
+                return ''
+            local=value.astimezone(TZ)
+            return f"{local.hour % 12 or 12}:{local.minute:02d}{'am' if local.hour < 12 else 'pm'}"
+        display_rows=[]
+        for a in rows:
+            vid=a.get('volunteer_id')
+            vol=(find_volunteer(vid) or {}) if vid else {}
+            name=next((str(vol[k]).strip() for k in ('中文姓名','姓名','名字','name') if vol.get(k) and str(vol[k]).strip()),vid or a.get('guest_name') or '未知姓名')
+            display_rows.append(dict(a, display_name=name, is_leader=bool(vid and str(vid).upper() in leaders),
+                in_time=display_time(a.get('check_in_at')), out_time=display_time(a.get('check_out_at'))))
+        rows=display_rows
+        return page('''<div class="card"><h2>👥 {{e.team_name}}｜{{e.event_date.strftime('%d/%m/%Y')}}</h2>
+          <p><b>实际出席 {{rows|length}} 人</b>{% if e.closed_at %}｜<span style="color:#16854e">弘法已结束</span>{% endif %}</p>
+          <style>.hf-att-grid{display:grid;grid-template-columns:minmax(0,1.5fr) minmax(0,1fr) minmax(0,1fr) minmax(0,.65fr);gap:6px;align-items:center;padding:12px 0;border-bottom:1px solid #e3e9e5;font-size:15px}.hf-att-grid>span{min-width:0;overflow-wrap:anywhere}.hf-att-head{font-weight:700;color:#40564a;background:#edf7f0;padding:10px 4px;border-radius:8px}.hf-att-tag{display:block;font-size:12px;color:#65766c}.hf-att-open{color:#b56a13}@media(max-width:420px){.hf-att-grid{font-size:13px;gap:4px}}</style>
+          {% if rows %}<div class="hf-att-grid hf-att-head"><span>姓名</span><span>签到</span><span>签退</span><span>时数</span></div>{% endif %}
+          {% for a in rows %}<div class="hf-att-grid"><span>{% if a.is_leader %}<b>{{a.display_name}}</b><small class="hf-att-tag">负责人</small>{% else %}{{a.display_name}}{% endif %}</span><span>{{a.in_time}}</span><span>{% if a.out_time %}{{a.out_time}}{% else %}<b class="hf-att-open">未签退</b>{% endif %}</span><span>{{a.hours if a.out_time else '—'}}</span></div>{% else %}<p>暂无签到。</p>{% endfor %}
           {% if e.team_id in who.team_ids and e.status=='published' and not e.closed_at and e.event_date == today %}
           <form method="post" action="{{url_for('hongfa.close_event',event_id=e.id)}}" onsubmit="return confirm('确定结束活动？未签退人员将以当前实际时间签退。')">
           <input type="hidden" name="csrf_token" value="{{csrf}}"><button>🔒 结束活动并统一签退</button></form>{% endif %}
@@ -361,7 +378,7 @@ def register_phase3(bp, actor, render, csrf_token, valid_csrf):
                   RETURNING closed_at''',(who['id'],event_id,datetime.now(TZ).date(),who['team_ids']))
                 row=cur.fetchone()
                 if row:
-                    cur.execute('''UPDATE hongfa_attendance SET check_out_at=%s,checkout_method='leader_close'
+                    cur.execute('''UPDATE hongfa_attendance SET check_out_at=%s,checkout_method='leader'
                       WHERE event_id=%s AND check_out_at IS NULL''',(row['closed_at'],event_id))
         return redirect(url_for('hongfa.event_attendance',event_id=event_id))
 

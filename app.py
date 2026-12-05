@@ -1217,7 +1217,10 @@ async function lookupVolunteer() {
       html += `<hr><div class="today-duty-heading">${escapeDutyText(TXT.today_duties)}</div><div class="today-duty-list">`;
       data.today_assignments.forEach(a => {
         const mark = a.state === "completed" ? (a.auto_signed_out ? "⚠️ " + TXT.duty_auto_out : "✅ " + TXT.duty_completed) :
-                     a.state === "active" ? "🟢 " + TXT.duty_active : "🕒 " + TXT.duty_pending;
+                     a.state === "active" ? "🟢 " + TXT.duty_active :
+                     a.display_state === 'missed' ? (LIST_LANG_ZH ? '🔴 未签到' : '🔴 Missed') :
+                     a.display_state === 'cutoff' ? (LIST_LANG_ZH ? '🟠 签到已截止' : '🟠 Check-in closed') :
+                     a.display_state === 'unsigned' ? (LIST_LANG_ZH ? '🟠 尚未签到' : '🟠 Not checked in') : "🕒 " + TXT.duty_pending;
         const statusClass = a.state === 'active' ? 'active' : (a.state === 'completed' && a.auto_signed_out ? 'auto' : '');
         const start = formatListTime(a.start_time);
         const end = formatListTime(a.end_time);
@@ -1359,6 +1362,7 @@ function appendMissedSigninNotice(holder,data){
   const now=signinModalNowMinutes();
   const missed=[...new Set(rows.filter(a=>{
     if(a.state!=='pending')return false;
+    if(a.role==='值班' && (data.eligible_duty_assignment_ids||[]).includes(Number(a.id)))return false;
     if(rows.some(b=>b.role===a.role && b.state!=='pending'))return false;
     if((data.open_roles||[]).includes(a.role))return false;
     const end=a.role==='佛台'||a.role==='整理佛台' ? data.altar_cutoff_minutes : roleSortMinutes(a.end_time);
@@ -1398,7 +1402,8 @@ function showSigninModal(data){
   }).sort((a,b)=>Number(b.current)-Number(a.current)||a.distance-b.distance||a.index-b.index);
   appendMissedSigninNotice(content,data);
   if (!choices.length){
-    title.textContent=LIST_LANG_ZH?'⚠️ 当前没有可签到岗位':'⚠️ No eligible roles';
+    const cutoff=(data.today_assignments||[]).some(a=>a.role==='值班' && a.display_state==='cutoff');
+    title.textContent=cutoff?(LIST_LANG_ZH?'⚠️ 值班签到已截止':'⚠️ Duty check-in closed'):(LIST_LANG_ZH?'⚠️ 当前没有可签到岗位':'⚠️ No eligible roles');
     modal.style.display='flex';return;
   }
   title.textContent=LIST_LANG_ZH?'请选择签到岗位':'Choose a role';
@@ -2715,8 +2720,26 @@ def api_volunteer(volunteer_id):
 
             safe_v["月费已缴费至"] = paid_until
 
-        from attendance_service import eligible_duty_assignment_ids
-        valid_duty_ids = eligible_duty_assignment_ids(today_assignments)
+        from attendance_service import _available_duty_ids, duty_signin_cutoff_minutes
+        valid_duty_ids = _available_duty_ids(v, today_assignments)
+        now_my = datetime.now(ZoneInfo("Asia/Kuala_Lumpur"))
+        minute = now_my.hour * 60 + now_my.minute
+        pending_duty = [a for a in today_assignments if a.get("role") == "值班" and a.get("state") == "pending" and a.get("id") is not None]
+        for a in today_assignments:
+            if a.get("state") != "pending":
+                continue
+            start = time_to_minutes(a.get("start_time"))
+            end = time_to_minutes(a.get("end_time"))
+            cutoff = duty_signin_cutoff_minutes(pending_duty, a) if a in pending_duty else None
+            if cutoff is not None and minute >= cutoff:
+                a["display_state"] = "missed" if minute >= end else "cutoff"
+            elif a in pending_duty and a["id"] in valid_duty_ids and end is not None and minute >= end:
+                a["display_state"] = "unsigned"
+            elif end is not None and minute >= end:
+                a["display_state"] = "missed"
+            elif start is None or minute >= start:
+                a["display_state"] = "unsigned"
+
 
         eligible_roles = ([{"role": role, "label": role_label(role)}
                            for role in get_eligible_signin_roles(v, volunteer_id)]
