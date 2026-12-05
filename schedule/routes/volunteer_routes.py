@@ -22,7 +22,7 @@ from schedule.services.quote_service import get_daily_dharma
 from schedule.services.settings_service import is_schedule_setting_on, current_meal_event_date, is_meal_festival_day, get_schedule_setting
 
 from schedule.builders.schedule_builder import sync_schedule_after_signup_change
-from schedule.builders.time_utils import time_to_minutes, malaysia_today, malaysia_now
+from schedule.builders.time_utils import time_to_minutes, malaysia_today, malaysia_now, min_to_ampm
 from schedule.services.publish_service import is_schedule_published
 from schedule.services.whatsapp_service import build_whatsapp_from_assigned
 from schedule.services.shortage_service import build_signup_shortage_notice
@@ -54,6 +54,22 @@ def _daily_duty_background(static_folder, today):
     except OSError:
         return None
     return "images/" + names[today.toordinal() % len(names)] if names else None
+
+
+def signup_time_display(value):
+    minute = time_to_minutes(value)
+    return min_to_ampm(minute) if minute is not None else (str(value) if value else '—')
+
+
+def duplicate_signup_message(day, role, start, end):
+    return render_template_string("""<!doctype html><meta name="viewport" content="width=device-width,initial-scale=1">
+    <main data-vol-result style="max-width:600px;margin:40px auto;padding:24px;font:20px/1.7 system-ui;background:#fff8e8;border-radius:18px">
+    <h2>⚠️ {{ '您已经报名，无需重复报名' if zh else 'Already signed up' }}</h2>
+    <p>{{ day }} · {{ role }}<br>{{ start }} ～ {{ end }}</p>
+    <p>{{ '原有报名已保留。如需更改，请查看我的报名。' if zh else 'Your original signup is unchanged. View your signups to make changes.' }}</p>
+    <p><a href="/volunteer/my_schedule_search">{{ '查看我的报名' if zh else 'My signups' }}</a></p>
+    <a href="/volunteer">{{ '确定，返回' if zh else 'OK, return' }}</a></main>""",
+    zh=get_lang() == 'zh', day=day, role=role, start=signup_time_display(start), end=signup_time_display(end))
 
 
 def signup_has_formal_assignment(cur, signup_id):
@@ -834,11 +850,13 @@ def volunteer_signup():
                 food_offering_item = None
 
             if role == "值班":
+                cur.execute("SELECT pg_advisory_xact_lock(hashtext('duty_signup'), hashtext(%s))", (f"{vol_id}:{signup_date}",))
                 conflict = find_duty_time_conflict(cur, vol_id, signup_date, start_time, end_time)
                 if conflict:
-                    # Exact same time is an idempotent repeat; other overlaps are blocked.
-                    if str(conflict.get('start_time')) != start_time or str(conflict.get('end_time')) != end_time:
-                        return duty_conflict_message(conflict)
+                    if (time_to_minutes(conflict.get('start_time')) == time_to_minutes(start_time)
+                            and time_to_minutes(conflict.get('end_time')) == time_to_minutes(end_time)):
+                        return duplicate_signup_message(signup_date, role, start_time, end_time)
+                    return duty_conflict_message(conflict)
 
             # 同一天的膳食报名先加锁，避免并发重复提交。
             if role == "膳食":
@@ -982,34 +1000,7 @@ h1 { margin:0; color:#9a5a0c; font-size:clamp(25px,5vw,32px); line-height:1.4; }
                     return "❌ 派餐义工9个报名名额已满；特殊第10位请联系负责人。<br><a href='/volunteer'>返回</a>"
 
             if existing:
-                if signup_has_formal_assignment(cur, existing['id']):
-                    return assigned_signup_locked_message(vol_id)
-
-                signup_id = existing["id"]
-
-                cur.execute("""
-                    update volunteer_schedule_signups
-                    set supply_task = %s,
-                        food_offering_task = %s,
-                        food_offering_item = %s,
-                        start_time = %s,
-                        end_time = %s,
-                        status = 'pending',
-                        assigned_place = null,
-                        remarks = '义工网页更新报名',
-                        meal_role = %s
-                    where id = %s
-                """, (
-                    supply_task,
-                    food_offering_task,
-                    food_offering_item,
-                    start_time,
-                    end_time,
-                    meal_role,
-                    signup_id
-                ))
-
-                result_title = "✅ 已更新报名"
+                return duplicate_signup_message(signup_date, role, start_time, end_time)
 
             else:
 
@@ -2036,6 +2027,9 @@ def volunteer_my_schedule():
         """
     else:
         for r in rows:
+            if r.get('role') == '卫生' and (not r.get('start_time') or not r.get('end_time')):
+                _, _, special = cleaning_signup_window(date.fromisoformat(str(r['signup_date'])))
+                r['start_time'], r['end_time'] = ("6:00am", "8:00am") if special else ("8:00am", "10:00am")
             signup_id = int(r["id"])
             formal_rows = assignments_by_signup.get(signup_id, [])
             status = str(r.get("status") or "pending")
@@ -2050,8 +2044,8 @@ def volunteer_my_schedule():
                 for a in formal_rows:
                     shift = a.get("shift_label") or ""
                     place = a.get("assigned_place") or ""
-                    a_start = a.get("start_time") or ""
-                    a_end = a.get("end_time") or ""
+                    a_start = signup_time_display(a.get("start_time"))
+                    a_end = signup_time_display(a.get("end_time"))
 
                     assignment_html += f"""
                     <div style="
@@ -2093,7 +2087,7 @@ def volunteer_my_schedule():
             <div class="card">
                 📅 <b>{r["signup_date"]}</b><br>
                 岗位：<b>{r["role"]}</b><br>
-                报名时间：{r["start_time"]} ~ {r["end_time"]}<br>
+                报名时间：{signup_time_display(r["start_time"])} ~ {signup_time_display(r["end_time"])}<br>
                 {system_arrangement_html}
                 状态：<span class="status">{status_text}</span>
             """
@@ -3431,14 +3425,15 @@ def volunteer_prebook():
         end_time = None
 
     inserted = 0
-    updated = 0
+    duplicates = []
+    overlaps = []
     skipped = 0
     new_signup_items = []
 
     with get_conn() as conn:
         with conn.cursor(cursor_factory=RealDictCursor) as cur:
 
-            for d in days:
+            for d in sorted(set(days), key=lambda x: (len(x), x)):
                 try:
                     signup_date = date(year, month, int(d))
                 except ValueError:
@@ -3446,7 +3441,8 @@ def volunteer_prebook():
                     continue
 
                 if role == "卫生":
-                    cleaning_open, _, _ = cleaning_signup_window(signup_date)
+                    cleaning_open, _, special = cleaning_signup_window(signup_date)
+                    start_time, end_time = ("6:00am", "8:00am") if special else ("8:00am", "10:00am")
                     if not cleaning_open:
                         skipped += 1
                         continue
@@ -3465,10 +3461,14 @@ def volunteer_prebook():
                         continue
 
                 if role == "值班":
+                    cur.execute("SELECT pg_advisory_xact_lock(hashtext('duty_signup'), hashtext(%s))", (f"{vol_id}:{signup_date}",))
                     conflict = find_duty_time_conflict(cur, vol_id, signup_date, start_time, end_time)
-                    if conflict and (str(conflict.get('start_time')) != start_time or
-                                     str(conflict.get('end_time')) != end_time):
-                        skipped += 1
+                    if conflict:
+                        if (time_to_minutes(conflict.get('start_time')) == time_to_minutes(start_time)
+                                and time_to_minutes(conflict.get('end_time')) == time_to_minutes(end_time)):
+                            duplicates.append(str(signup_date))
+                        else:
+                            overlaps.append(f"{signup_date}: {signup_time_display(conflict.get('start_time'))} ～ {signup_time_display(conflict.get('end_time'))}")
                         continue
 
                 cur.execute("""
@@ -3485,26 +3485,8 @@ def volunteer_prebook():
                 existing = cur.fetchone()
 
                 if existing:
-                    if signup_has_formal_assignment(cur, existing['id']):
-                        skipped += 1
-                        continue
-                    cur.execute("""
-                        update volunteer_schedule_signups
-                        set start_time = %s,
-                            end_time = %s,
-                            status = 'pending',
-                            assigned_place = null,
-                            remarks = '义工多日报名更新'
-                        where id = %s
-                    """, (
-                        start_time,
-                        end_time,
-                        existing["id"]
-                    ))
-
-                    updated += 1
-
-                    new_signup_items.append((existing["id"], signup_date))
+                    duplicates.append(str(signup_date))
+                    continue
                 else:
                     cur.execute("""
                         insert into volunteer_schedule_signups
@@ -3549,21 +3531,25 @@ def volunteer_prebook():
     <!doctype html><html lang="{{ 'zh' if zh else 'en' }}">
     <meta name="viewport" content="width=device-width,initial-scale=1">
     <main data-vol-result style="font:20px/1.6 system-ui;padding:16px">
-      {% if inserted or updated %}
+      {% if inserted %}
       <h1>{{ '多日报名已保存' if zh else 'Multi-day signup saved' }}</h1>
+      {% elif duplicates and not skipped and not overlaps %}
+      <h1>{{ '所选日期已经报名，无需重复报名' if zh else 'All selected dates already signed up' }}</h1>
       {% else %}
       <h1>{{ '未完成报名，没有保存任何日期' if zh else 'Signup incomplete. No dates were saved.' }}</h1>
       {% endif %}
       <p>{{ '义工' if zh else 'Volunteer' }} · {{ name }}</p>
       <p>{{ '岗位' if zh else 'Role' }} · {{ role }}</p>
-      <p>{{ '新增' if zh else 'Added' }} {{ inserted }} · {{ '更新' if zh else 'Updated' }} {{ updated }} · {{ '跳过' if zh else 'Skipped' }} {{ skipped }}</p>
+      <p>{{ '新增' if zh else 'Added' }} {{ inserted }} · {{ '已有报名' if zh else 'Already signed up' }} {{ duplicates|length }} · {{ '跳过' if zh else 'Skipped' }} {{ skipped }}</p>
+      {% if duplicates %}<p>{{ '已有报名日期' if zh else 'Existing dates' }}: {{ duplicates|join('、') }}</p>{% endif %}
+      {% if overlaps %}<p>{{ '值班时间重叠' if zh else 'Overlapping duty' }}: {{ overlaps|join('；') }}</p>{% endif %}
       {% if sync_failures %}
       <p role="alert" style="color:#713900;font-weight:bold">{{ '报名资料已保存，排班同步失败笔数' if zh else 'Signup saved. Schedule sync failures' }} · {{ sync_failures }}</p>
       {% endif %}
       <p><a href="/volunteer/my_schedule_search">{{ '查看报名记录' if zh else 'View signup records' }}</a></p>
       <a href="/volunteer/prebook">{{ '返回多日报名' if zh else 'Return to multi-day signup' }}</a>
     </main></html>""", zh=zh, name=name, role=ROLE_TEXT[role][get_lang()],
-        inserted=inserted, updated=updated, skipped=skipped, sync_failures=sync_failures)
+        inserted=inserted, duplicates=duplicates, overlaps=overlaps, skipped=skipped, sync_failures=sync_failures)
 
 @schedule_bp.route("/volunteer/my_schedule_search")
 def volunteer_my_schedule_search():

@@ -9,7 +9,7 @@ def parse_min(t):
         if not t:
             return None
 
-        s = str(t).strip().lower().replace(" ", "")
+        s = re.sub(r"\s+", "", str(t).lower().replace("：", ":"))
 
         if re.match(r"^\d{1,2}(am|pm)$", s):
             s = s.replace("am", ":00am").replace("pm", ":00pm")

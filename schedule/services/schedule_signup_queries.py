@@ -1,5 +1,6 @@
 # 第七阶段：仅迁移报名统计及负责人报名详情查询函数，保持函数体不变。
 from db import get_conn
+from schedule.builders.time_utils import time_to_minutes, min_to_ampm
 from psycopg2.extras import RealDictCursor
 
 
@@ -110,6 +111,9 @@ def load_admin_signup_details(date_str, fixed_buddha=None, is_published=False, b
                     continue
                 start = str(item.get('start_time') or '').strip()
                 end = str(item.get('end_time') or '').strip()
+                start_min, end_min = time_to_minutes(start), time_to_minutes(end)
+                start = min_to_ampm(start_min) if start_min is not None else start
+                end = min_to_ampm(end_min) if end_min is not None else end
                 detail = f'{place}（{start}～{end}）' if start and end else place
                 if detail not in seen:
                     places.append(detail)
@@ -164,4 +168,16 @@ def load_admin_signup_details(date_str, fixed_buddha=None, is_published=False, b
                 'assignment_places': [role],
             })
             existing.add((name, role))
+    # Display only: do not rewrite historical signup or assignment records.
+    for row in signups:
+        if row.get('role') == '卫生':
+            start, end = ('06:00', '08:00') if big_day else ('08:00', '10:00')
+            if not row.get('start_time'):
+                row['start_time'] = start
+            if not row.get('end_time'):
+                row['end_time'] = end
+        for key in ('start_time', 'end_time'):
+            minute = time_to_minutes(row.get(key))
+            if minute is not None:
+                row[key] = min_to_ampm(minute)
     return signups
