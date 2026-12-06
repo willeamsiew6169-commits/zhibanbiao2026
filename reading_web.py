@@ -165,6 +165,14 @@ def get_reading_person_by_number(number):
         where upper(id) = %s or upper(coalesce(member_id, '')) = %s
         limit 2
     """, (normalized, normalized), fetchall=True) or []
+    # 纯义工的800系列编号以纯数字保存；必须核对所属分会。
+    # 正式编号优先，避免与同号月费编号混淆。
+    if not rows and 800 <= int(digits) <= 899:
+        rows = db_query("""
+            select id, name from volunteers
+            where id = %s and upper(trim(branch)) = %s
+            limit 2
+        """, (str(int(digits)), branch), fetchall=True) or []
     names = {str(r.get("name") or "").strip() for r in rows if r.get("name")}
     return (next(iter(names)), "volunteer") if len(names) == 1 else None
 
