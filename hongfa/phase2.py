@@ -399,6 +399,6 @@ def register_phase2(bp, actor, render, csrf_token, valid_csrf):
           <img src="data:image/png;base64,{{png}}" alt="现场签到二维码" style="width:min(90%,360px);height:auto">
           <p>本组负责人已列入出席名单，无需另外签到。</p><p>请让现场义工扫描此二维码，并输入本人编号及 PIN。</p>
           <p>当天二维码保持不变。结束弘法或跨日后失效。</p>
-          <a class="btn" href="{{url_for('hongfa.leader_checkin',event_id=e.id)}}">👥 现场义工签到（无需扫码）</a>
+          <a class="btn" href="{{url_for('hongfa.leader_checkin',event_id=e.id)}}">👥 现场代签到（无需扫码）</a>
           <p><a href="{{url_for('hongfa.event_attendance',event_id=e.id)}}">查看出席</a></p>
           </div>''',e=e,png=png)

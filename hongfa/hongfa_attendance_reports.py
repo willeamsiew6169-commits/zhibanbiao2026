@@ -44,7 +44,7 @@ def register_attendance_reports(bp, actor, render):
             WHERE e.team_id=ANY(%s) AND e.event_date >= %s AND e.event_date < %s
               AND e.status IN ('published','completed')
             ORDER BY e.event_date,e.id''', (c['ids'],c['first'],c['last']), fetchall=True) or []
-        rows = db_query('''SELECT a.id,a.event_id,a.volunteer_id,a.guest_name,a.check_in_at,a.check_out_at,
+        rows = db_query('''SELECT a.id,a.event_id,a.volunteer_id,a.person_key,a.guest_name,a.check_in_at,a.check_out_at,
             a.checkout_method,e.event_date,e.team_id,t.name AS team_name,
             COALESCE(l.name,'未设地点') AS location_name
             FROM hongfa_attendance a JOIN hongfa_events e ON e.id=a.event_id
@@ -73,7 +73,7 @@ def register_attendance_reports(bp, actor, render):
         wb = Workbook()
         detail = wb.active
         detail.title = '出席明细'
-        detail.append(['日期','星期','弘法组','地点','义工编号','姓名／新人','签到时间','签退时间','服务时数','签退方式','活动编号'])
+        detail.append(['日期','星期','弘法组','地点','义工编号','姓名／助缘佛友','签到时间','签退时间','服务时数','签退方式','活动编号'])
         weekdays = '一二三四五六日'
         for r in rows:
             detail.append([r['event_date'], '星期'+weekdays[r['event_date'].weekday()],r['team_name'],r['location_name'],
@@ -84,7 +84,7 @@ def register_attendance_reports(bp, actor, render):
             detail.cell(detail.max_row,1).number_format='yyyy-mm-dd'
         per_person = {}
         for r in rows:
-            key=(r['team_id'],r['volunteer_id'] or '新人:'+str(r['guest_name'] or r['id']))
+            key=(r['team_id'],r['volunteer_id'] or r['person_key'])
             if key not in per_person:
                 per_person[key]=dict(team=r['team_name'],number=r['volunteer_id'] or '',name=r['guest_name'] or '',count=0,hours=0,last=None,unfinished=0)
             v=per_person[key];v['count']+=1;v['last']=max(v['last'] or r['event_date'],r['event_date'])
@@ -92,7 +92,7 @@ def register_attendance_reports(bp, actor, render):
             if h is None:v['unfinished']+=1
             else:v['hours']+=h
         people=wb.create_sheet('义工出席统计')
-        people.append(['弘法组','义工编号','姓名／新人','出席次数','已签退服务时数','未签退次数','最后出席日期'])
+        people.append(['弘法组','义工编号','姓名／助缘佛友','出席次数','已签退服务时数','未签退次数','最后出席日期'])
         for v in sorted(per_person.values(),key=lambda x:(x['team'],x['number'],x['name'])):
             people.append([v['team'],v['number'],v['name'],v['count'],round(v['hours'],2),v['unfinished'],v['last']])
             people.cell(people.max_row,7).number_format='yyyy-mm-dd'
@@ -100,7 +100,7 @@ def register_attendance_reports(bp, actor, render):
         for e in events:totals[e['team_name']]['events']+=1
         for r in rows:
             v=totals[r['team_name']];v['attendances']+=1
-            v['people'].add(r['volunteer_id'] or '新人:'+str(r['guest_name'] or r['id']))
+            v['people'].add(r['volunteer_id'] or r['person_key'])
             h=duration(r)
             if h is None:v['unfinished']+=1
             else:v['hours']+=h

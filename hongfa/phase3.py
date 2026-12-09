@@ -11,6 +11,7 @@ from db import db_query, get_conn
 from attendance_service import find_volunteer, verify_pin_for_volunteer
 from .qr_signing import valid_qr
 from .today import checkin_status, load_event_attendance
+from .registrations import guest_identity
 
 TZ = ZoneInfo('Asia/Kuala_Lumpur')
 
@@ -70,7 +71,7 @@ def register_phase3(bp, actor, render, csrf_token, valid_csrf):
         </style>
         <div class="hf-kind-row" role="group" aria-label="签到身份">
           <button class="hf-kind selected" type="button" data-kind="volunteer" onclick="hfKind_{prefix}('volunteer')">👤 已有义工编号</button>
-          <button class="hf-kind guest" type="button" data-kind="guest" onclick="hfKind_{prefix}('guest')">🌱 新师兄（无编号）</button>
+          <button class="hf-kind guest" type="button" data-kind="guest" onclick="hfKind_{prefix}('guest')">🌱 助缘佛友（无编号）</button>
         </div>
         <input type="hidden" name="kind" id="hf-kind-{prefix}" value="volunteer">
         <script>
@@ -117,12 +118,13 @@ def register_phase3(bp, actor, render, csrf_token, valid_csrf):
                             receipt.update(name=vol.get('中文姓名') or vol.get('姓名') or vol.get('名字') or vid, volunteer=True)
                 elif kind=='guest':
                     name=(request.form.get('name') or '').strip()[:100]
-                    phone=''.join(c for c in (request.form.get('phone') or '') if c.isascii() and c.isdigit())
-                    if len(name)<2 or not 9<=len(phone)<=15:
-                        error='新人须填写姓名及有效电话号码。'
+                    person=guest_identity(name, request.form.get('phone'), '')
+                    if not person:
+                        error='助缘佛友须填写姓名及有效电话号码。'
                     else:
                         guest_token=secrets.token_urlsafe(18)
-                        person_key='g:'+phone
+                        person_key=person['id']
+                        phone=person_key[2:]
                         error=_insert_attendance(e,person_key,None,name,phone,hashlib.sha256(guest_token.encode()).hexdigest(),token=token,receipt=receipt)
                         if error: guest_token=None
                         else: receipt['name'] = name
@@ -132,10 +134,10 @@ def register_phase3(bp, actor, render, csrf_token, valid_csrf):
           {% if error %}<p class="warn" role="alert" data-vol-result="retry">{{ '签到未完成。' ~ error if zh else 'Check-in incomplete. Check the event QR code, your identity and whether you have already checked in.' }}</p>{% endif %}
           {% if receipt.time %}<section data-vol-result data-vol-blur role="status">
           <h3>{{ '✅ 签到成功' if zh else '✅ Check-in successful' }}</h3>
-          <p><b>{{ receipt.name }}</b> · {{ ('义工' if zh else 'Volunteer') if receipt.volunteer else ('新人' if zh else 'Guest') }} · {{ e.team_name }}<br>
+          <p><b>{{ receipt.name }}</b> · {{ ('义工' if zh else 'Volunteer') if receipt.volunteer else ('助缘佛友' if zh else 'Guest') }} · {{ e.team_name }}<br>
           {{ '签到时间' if zh else 'Check-in time' }} · {{ receipt.time }}</p>
           <p>{{ '签到已记录，请在弘法结束后自行签退。' if zh else 'Your check-in is saved. Check out after the event.' }}</p>
-          {% if guest_token %}<p><b>{{ '新人签退凭证（请立即保存）' if zh else 'Guest checkout code (save it now)' }}</b><br><span style="overflow-wrap:anywhere">{{guest_token}}</span></p>{% endif %}
+          {% if guest_token %}<p><b>{{ '助缘佛友签退凭证（请立即保存）' if zh else 'Guest checkout code (save it now)' }}</b><br><span style="overflow-wrap:anywhere">{{guest_token}}</span></p>{% endif %}
           <p><a class="btn" href="{{url_for('hongfa.self_checkout')}}">{{ '👋 前往自助签退' if zh else 'Open self-checkout' }}</a></p></section>
           {% else %}<form id="hf-form-join" method="post" data-vol-submit><input type="hidden" name="csrf_token" value="{{csrf}}">
           <input type="hidden" name="token" value="{{token}}">
@@ -151,7 +153,7 @@ def register_phase3(bp, actor, render, csrf_token, valid_csrf):
           <div id="hf-guest-join" hidden>
             <div class="hf-field"><label for="hf-name">中文姓名</label><input id="hf-name" name="name" autocomplete="name" placeholder="请输入姓名"></div>
             <div class="hf-field"><label for="hf-phone-join">电话号码</label><input id="hf-phone-join" name="phone" type="tel" inputmode="tel" autocomplete="tel" placeholder="例如 012-3456789"></div>
-            <p class="hf-hint">新人签到成功后，请保存页面显示的签退凭证。</p>
+            <p class="hf-hint">助缘佛友签到成功后，请保存页面显示的签退凭证。</p>
           </div>
           <div class="vol-action-space"></div><div class="vol-action-dock"><p class="vol-action-status" role="status">{{ '尚未提交签到' if zh else 'Check-in not submitted yet' }}</p>
           <button class="hf-submit" type="submit">{{ '✅ 确认签到' if zh else '✅ Confirm check-in' }}</button>
@@ -227,7 +229,18 @@ def register_phase3(bp, actor, render, csrf_token, valid_csrf):
         if checkin_status(e, datetime.now(TZ).date()):
             abort(409)
         error=''; candidate=None; receipt={}
-        if request.method=='POST':
+        if request.method=='POST' and request.form.get('kind')=='guest':
+            person=guest_identity(request.form.get('name'),request.form.get('phone'),'')
+            if not person:
+                error='请填写姓名及有效电话号码。'
+            elif request.form.get('confirm_present')!='yes':
+                error='请确认助缘佛友本人已在现场。'
+            else:
+                error=_insert_attendance(e,person['id'],None,person['name'],person['id'][2:],None,
+                    operator=who['id'],receipt=receipt,teams=who['team_ids'])
+                if not error:
+                    receipt.update(name=person['name'],guest=True)
+        elif request.method=='POST':
             vid=volunteer_id_from_form()
             vol=find_volunteer(vid) if vid else None
             if not vol or str(vol.get('编号','')).upper()!=vid.upper() or vol.get('状态') not in ('在册','',None):
@@ -242,14 +255,15 @@ def register_phase3(bp, actor, render, csrf_token, valid_csrf):
                     if not error:
                         receipt['name'] = vol.get('中文姓名') or vol.get('姓名') or vol.get('名字') or vid
             else: abort(400)
-        return page('''<div class="card hf-public"><h2>👥 负责人现场义工签到</h2>
+        return page('''<div class="card hf-public"><h2>👥 负责人现场签到</h2>
           <div class="hf-sub"><b>{{e.team_name}}</b>｜{{e.event_date}}｜{{e.location_name}}</div>
           {% if error %}<p class="warn" role="alert" data-vol-result="retry">{{ '签到未完成。' ~ error if zh else 'Check-in incomplete. Check the volunteer number and onsite attendance.' }}</p>{% endif %}
           {% if receipt.time %}<section data-vol-result role="status"><h3>{{ '✅ 现场签到成功' if zh else '✅ Onsite check-in successful' }}</h3>
-          <p><b>{{ receipt.name }}</b> · {{ '义工' if zh else 'Volunteer' }} · {{ e.team_name }}<br>{{ '签到时间' if zh else 'Check-in time' }} · {{ receipt.time }}</p>
+          <p><b>{{ receipt.name }}</b> · {{ ('助缘佛友' if zh else 'Guest') if receipt.guest else ('义工' if zh else 'Volunteer') }} · {{ e.team_name }}<br>{{ '签到时间' if zh else 'Check-in time' }} · {{ receipt.time }}</p>
           <p><a class="btn" href="{{url_for('hongfa.leader_checkin', event_id=e.id)}}">{{ '继续签到' if zh else 'Check in another volunteer' }}</a></p></section>
           {% else %}
           <form method="post" data-vol-submit data-vol-only="confirm" data-vol-records="{{url_for('hongfa.event_attendance',event_id=e.id)}}"><input type="hidden" name="csrf_token" value="{{csrf}}">
+          <h3>已有义工编号</h3>
           <div class="hf-branch-row"><input type="hidden" name="branch" id="leader-branch" value="{{request.form.get('branch','CHE')}}">
           <button type="button" onclick="var b=document.getElementById('leader-branch');b.value=b.value==='CHE'?'STW':'CHE';this.textContent=b.value;this.style.background=b.value==='CHE'?'#16854e':'#bb3030'">{{request.form.get('branch','CHE')}}</button>
           <input name="number" inputmode="numeric" pattern="[0-9]+" required placeholder="输入义工编号数字" value="{{request.form.get('number','')}}"></div>
@@ -259,7 +273,13 @@ def register_phase3(bp, actor, render, csrf_token, valid_csrf):
           <label><input type="checkbox" name="confirm_present" value="yes" required style="width:auto"> {{ '我确认义工本人已到现场' if zh else 'I confirm the volunteer is onsite' }}</label><br>
           <p class="vol-action-status" role="status">{{ '尚未提交签到' if zh else 'Check-in not submitted yet' }}</p>
           <button name="action" value="confirm">{{ '✅ 确认签到' if zh else '✅ Confirm check-in' }}</button>{% endif %}
-          </form>{% endif %}<p><a href="{{url_for('hongfa.event_attendance',event_id=e.id)}}">{{ '查看出席记录' if zh else 'View attendance' }}</a></p></div>''',e=e,error=error,receipt=receipt,candidate=candidate,request=request)
+          </form><hr><h3>助缘佛友（无编号）</h3>
+          <form method="post"><input type="hidden" name="csrf_token" value="{{csrf}}"><input type="hidden" name="kind" value="guest">
+          <label>姓名<input name="name" maxlength="100" required></label>
+          <label>电话号码<input name="phone" type="tel" required></label>
+          <label><input type="checkbox" name="confirm_present" value="yes" required style="width:auto"> 我确认助缘佛友本人已在现场</label>
+          <button name="action" value="confirm">确认签到</button></form>
+          {% endif %}<p><a href="{{url_for('hongfa.event_attendance',event_id=e.id)}}">{{ '查看出席记录' if zh else 'View attendance' }}</a></p></div>''',e=e,error=error,receipt=receipt,candidate=candidate,request=request)
 
     @bp.route('/checkout',methods=['GET','POST'])
     def self_checkout():
@@ -278,13 +298,15 @@ def register_phase3(bp, actor, render, csrf_token, valid_csrf):
                       AND e.event_date=%s AND e.closed_at IS NULL RETURNING a.id''',('v:'+vid.upper(),datetime.now(TZ).date()),fetchall=True) or []
                     done=bool(count)
             elif kind=='guest':
-                phone=''.join(c for c in (request.form.get('phone') or '') if c.isascii() and c.isdigit())
+                raw_phone=request.form.get('phone') or ''
+                person=guest_identity('助缘佛友', raw_phone, '')
+                phone=person['id'][2:] if person else ''
                 token=(request.form.get('token') or '').strip()
                 digest=hashlib.sha256(token.encode()).hexdigest() if token else ''
                 count=db_query('''UPDATE hongfa_attendance a SET check_out_at=now(),checkout_method='self'
-                  FROM hongfa_events e WHERE a.event_id=e.id AND a.person_key=%s AND a.guest_checkout_hash=%s
+                  FROM hongfa_events e WHERE a.event_id=e.id AND a.person_key=ANY(%s) AND a.guest_checkout_hash=%s
                   AND a.check_out_at IS NULL AND e.event_date=%s AND e.closed_at IS NULL RETURNING a.id''',
-                  ('g:'+phone,digest,datetime.now(TZ).date()),fetchall=True) or []
+                  (['g:'+phone, 'g:'+''.join(c for c in raw_phone if c.isascii() and c.isdigit())] if phone else [],digest,datetime.now(TZ).date()),fetchall=True) or []
                 done=bool(count)
             else: error='请选择身份。'
             if not error and not done: error='找不到今天尚未签退的记录，或活动已结束。'
@@ -303,7 +325,7 @@ def register_phase3(bp, actor, render, csrf_token, valid_csrf):
             <div class="hf-field"><label for="hf-pin-checkout">本人 PIN</label><input id="hf-pin-checkout" name="pin" type="password" autocomplete="current-password"></div>
           </div>
           <div id="hf-guest-checkout" hidden>
-            <div class="hf-field"><label for="hf-phone-checkout">新人电话号码</label><input id="hf-phone-checkout" name="phone" type="tel" inputmode="tel" autocomplete="tel"></div>
+            <div class="hf-field"><label for="hf-phone-checkout">助缘佛友电话号码</label><input id="hf-phone-checkout" name="phone" type="tel" inputmode="tel" autocomplete="tel"></div>
             <div class="hf-field"><label for="hf-token">签到时保存的签退凭证</label><input id="hf-token" name="token" autocomplete="off" placeholder="请输入签到成功时保存的凭证"></div>
           </div>
           <button class="hf-submit" type="submit">✅ 确认签退</button></form></div>''',csrf=csrf_token(),error=error,done=done,identity_ui=identity_ui('checkout'))
@@ -356,7 +378,7 @@ def register_phase3(bp, actor, render, csrf_token, valid_csrf):
           <p><b>实际出席 {{rows|length}} 人</b>{% if e.closed_at %}｜<span style="color:#16854e">弘法已结束</span>{% endif %}</p>
           <style>.hf-att-grid{display:grid;grid-template-columns:minmax(0,1.5fr) minmax(0,1fr) minmax(0,1fr) minmax(0,.65fr);gap:6px;align-items:center;padding:12px 0;border-bottom:1px solid #e3e9e5;font-size:15px}.hf-att-grid>span{min-width:0;overflow-wrap:anywhere}.hf-att-head{font-weight:700;color:#40564a;background:#edf7f0;padding:10px 4px;border-radius:8px}.hf-att-tag{display:block;font-size:12px;color:#65766c}.hf-att-open{color:#b56a13}@media(max-width:420px){.hf-att-grid{font-size:13px;gap:4px}}</style>
           {% if rows %}<div class="hf-att-grid hf-att-head"><span>姓名</span><span>签到</span><span>签退</span><span>时数</span></div>{% endif %}
-          {% for a in rows %}<div class="hf-att-grid"><span>{% if a.is_leader %}<b>{{a.display_name}}</b><small class="hf-att-tag">负责人</small>{% else %}{{a.display_name}}{% endif %}</span><span>{{a.in_time}}</span><span>{% if a.out_time %}{{a.out_time}}{% else %}<b class="hf-att-open">未签退</b>{% endif %}</span><span>{{a.hours if a.out_time else '—'}}</span></div>{% else %}<p>暂无签到。</p>{% endfor %}
+          {% for a in rows %}<div class="hf-att-grid"><span>{% if a.is_leader %}<b>{{a.display_name}}</b><small class="hf-att-tag">负责人</small>{% else %}{{a.display_name}}{% if not a.volunteer_id %}<small class="hf-att-tag">助缘佛友</small>{% endif %}{% endif %}</span><span>{{a.in_time}}</span><span>{% if a.out_time %}{{a.out_time}}{% else %}<b class="hf-att-open">未签退</b>{% endif %}</span><span>{{a.hours if a.out_time else '—'}}</span></div>{% else %}<p>暂无签到。</p>{% endfor %}
           {% if e.team_id in who.team_ids and e.status=='published' and not e.closed_at and e.event_date == today %}
           <form method="post" action="{{url_for('hongfa.close_event',event_id=e.id)}}" onsubmit="return confirm('确定结束活动？未签退人员将以当前实际时间签退。')">
           <input type="hidden" name="csrf_token" value="{{csrf}}"><button>🔒 结束活动并统一签退</button></form>{% endif %}

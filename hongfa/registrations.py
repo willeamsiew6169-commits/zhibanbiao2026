@@ -181,17 +181,21 @@ def register_registrations(bp, actor, render, csrf_token, valid_csrf):
         rows = db_query('''SELECT * FROM hongfa_registrations WHERE event_id=%s
             AND (%s OR team_id=ANY(%s)) ORDER BY created_at,id''',
             (event_id, who['secretary'], who['team_ids']), fetchall=True) or []
+        attendance=load_event_attendance(event_id) if can_read_attendance else None
+        for a in attendance or []:
+            vid=a.get('volunteer_id')
+            a['display_name']=volunteer_name(find_volunteer(vid) or {},vid) if vid else a['guest_name']
         return render('''<div class="card"><h2>报名及出席名单</h2>
             <h3>报名记录</h3>
-            {% for r in rows %}<div class="hf-event">{{r.volunteer_name}} · {{"普通佛友" if r.volunteer_id.startswith("g:") else r.volunteer_id}} ·
+            {% for r in rows %}<div class="hf-event">{{r.volunteer_name}} · {{"助缘佛友" if r.volunteer_id.startswith("g:") else r.volunteer_id}} ·
             {{r.event_date}} · {{r.team_name}} · {{r.location_name}} ·
             {{labels[r.status]}}</div>{% else %}<p>暂无报名。</p>{% endfor %}</div>
             {% if attendance is not none %}<div class="card"><h2>实际出席（{{attendance|length}} 人）</h2>
-            {% for a in attendance %}<div class="hf-event">{{a.volunteer_id or a.guest_name}} ·
+            {% for a in attendance %}<div class="hf-event">{{a.display_name}}{% if not a.volunteer_id %}（助缘佛友）{% endif %} ·
             {{'已签退 · ' ~ a.hours ~ ' 小时' if a.check_out_at else '已签到'}}</div>
             {% else %}<p>暂无签到。</p>{% endfor %}
             <a class="btn" href="{{url_for('hongfa.event_attendance',event_id=event_id)}}">查看出席明细</a></div>{% endif %}''',
-            rows=rows, attendance=load_event_attendance(event_id) if can_read_attendance else None,
+            rows=rows, attendance=attendance,
             event_id=event_id, labels=LABELS)
 
 
@@ -212,14 +216,14 @@ PUBLIC_PAGE = '''
   <label for="hf-register-pin">PIN</label>
   <input id="hf-register-pin" name="pin" type="password" autocomplete="current-password" required>
   <button name="action" value="login">义工登录</button>
-</form><hr><h3>普通佛友报名（无需编号）</h3>
+</form><hr><h3>助缘佛友报名（无需编号）</h3>
 <form method="post"><input type="hidden" name="csrf_token" value="{{csrf}}">
 <label>姓名<input name="guest_name" maxlength="100" required></label>
 <label>手机号码<input name="phone" type="tel" maxlength="30" required></label>
 <p>请使用本人手机号码。取消报名须使用原报名浏览器，请勿清除网站资料。</p>
-<button name="action" value="guest_login">普通佛友报名</button></form>
+<button name="action" value="guest_login">助缘佛友报名</button></form>
 {% else %}
-<p>{{person.name}} · {{"普通佛友" if person.guest else person.id}}</p>
+<p>{{person.name}} · {{"助缘佛友" if person.guest else person.id}}</p>
 <p>无需提前报名也可到现场扫码签到。</p>
 <form method="post"><input type="hidden" name="csrf_token" value="{{csrf}}"><button name="action" value="logout">退出报名账号</button></form>
 </div><div class="card"><h2>我的报名</h2>

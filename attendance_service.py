@@ -179,7 +179,7 @@ def same_role_contiguous_group(assignments, selected):
 
 
 def is_fixed_buddha_volunteer(volunteer_name, duty_date):
-    """Match the effective fixed altar roster (including day overrides).
+    """Match the effective altar roster (day overrides and first-day helper).
 
     Uses OpenCC to handle traditional/simplified name spellings.  An explicit
     empty override means no assigned altar volunteers on that day.
@@ -192,16 +192,25 @@ def is_fixed_buddha_volunteer(volunteer_name, duty_date):
         return "".join(converter.convert(str(value or "")).split()).casefold()
 
     target = normalized(volunteer_name)
-    return bool(target) and any(
-        normalized(name) == target
-        for name in get_fixed_buddha_for_date(str(duty_date))
-    )
+    if not target:
+        return False
+    if any(normalized(name) == target for name in get_fixed_buddha_for_date(str(duty_date))):
+        return True
+
+    # 与正式 WhatsApp 值班表相同：初一补人独立保存，实时读取，取消即失效。
+    from lunar_rules import get_special_day_info
+    day = datetime.date.fromisoformat(str(duty_date))
+    info = get_special_day_info(day) or {}
+    if info.get("template_type") != "lunar_1_15" or "初一" not in str(info.get("lunar_text") or ""):
+        return False
+    flag = db_query("""
+        SELECT extra_buddha_person FROM schedule_day_flags WHERE flag_date=%s
+    """, (day,), fetchone=True) or {}
+    return normalized(flag.get("extra_buddha_person")) == target
 
 def get_eligible_signin_roles(volunteer, raw_id, assignments=None):
     """Today's eligible roles; always read current DB state and policy switches."""
     from opencc import OpenCC
-    from schedule.schedule_web import get_fixed_buddha_for_date
-
     today = malaysia_today()
     ids = get_assignment_id_candidates(volunteer, raw_id)
     assignments = assignments if assignments is not None else load_today_assignments_for_volunteer(volunteer, raw_id)
@@ -220,9 +229,9 @@ def get_eligible_signin_roles(volunteer, raw_id, assignments=None):
         return "".join(converter.convert(str(value or "")).split()).casefold()
 
     name = norm(volunteer.get("姓名"))
-    # 佛台只对当天有效固定名单（包含请假及换人）中的义工开放；
+    # 佛台统一使用有效固定名单、请假换人及初一补人资格；
     # 不受值班签到限制开关影响。
-    if name and any(norm(n) == name for n in get_fixed_buddha_for_date(today.isoformat())):
+    if is_fixed_buddha_volunteer(volunteer.get("姓名"), today):
         roles.add("佛台")
 
     # Supply: manager-assigned setup/removal people OR an active supply signup.

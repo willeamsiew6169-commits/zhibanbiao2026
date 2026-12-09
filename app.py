@@ -2564,16 +2564,12 @@ def api_volunteer(volunteer_id):
                     """, (v.get("编号"),))
                     paid_row = cur.fetchone()
                     paid_until = paid_row.get("paid_until") if paid_row else None
-        # 固定佛台由排班系统的「Excel 固定轮值 + 当日云端覆盖」决定。
-        # 不将它插入正式排班表，避免破坏发布、自动补排逻辑。
-        from schedule.schedule_web import get_fixed_buddha_for_date
+        # 佛台显示与实际签到共用资格判断，不新增排班记录。
+        from attendance_service import is_fixed_buddha_volunteer, _altar_cutoff_minutes
         from opencc import OpenCC
         _cc = OpenCC('t2s')
         _normalize_name = lambda name: ''.join(_cc.convert(str(name or '')).split())
-        fixed_buddha_names = get_fixed_buddha_for_date(today.strftime('%Y-%m-%d'))
-        is_fixed_buddha = _normalize_name(v.get('姓名')) in {
-            _normalize_name(name) for name in fixed_buddha_names
-        }
+        is_fixed_buddha = is_fixed_buddha_volunteer(v.get('姓名'), today)
 
         def _extra_state(role):
             records = [r for r in today_attendance_roles if r.get('role') == role]
@@ -2583,13 +2579,24 @@ def api_volunteer(volunteer_id):
                 return 'completed'
             return 'pending'
 
-        if is_fixed_buddha and not any(a.get('role') in ('佛台', '整理佛台') for a in today_assignments):
-            today_assignments.append({
-                'id': None, 'role': '佛台', 'assigned_place': '观音堂',
-                'start_time': '8:00am', 'end_time': '完成佛台工作',
-                'shift_label': '', 'state': _extra_state('佛台'),
-                'display_only': True,
-            })
+        # 排班表的「整理佛台」与签到岗位「佛台」名称不同；统一展示为佛台。
+        # 整理佛台使用原有固定岗位签到流程，不传入不匹配的排班 ID。
+        today_assignments = [a for a in today_assignments if a.get('role') != '整理佛台']
+        if is_fixed_buddha:
+            altar_end = _altar_cutoff_minutes(today)
+            altar_start_text = '6:00am' if altar_end == 480 else '8:00am'
+            altar_end_text = '8:00am' if altar_end == 480 else '10:00am'
+            altar_rows = [a for a in today_assignments if a.get('role') == '佛台']
+            if altar_rows:
+                for a in altar_rows:
+                    a['start_time'], a['end_time'] = altar_start_text, altar_end_text
+            else:
+                today_assignments.append({
+                    'id': None, 'role': '佛台', 'assigned_place': '观音堂',
+                    'start_time': altar_start_text, 'end_time': altar_end_text,
+                    'shift_label': '', 'state': _extra_state('佛台'),
+                    'display_only': True,
+                })
         # 设师父供台名单以姓名换行保存；与固定佛台一样只补显示，不伪造排班 ID。
         setup_names = {_normalize_name(name) for name in setup_people.splitlines() if name.strip()}
         if _normalize_name(v.get('姓名')) in setup_names and not any(
