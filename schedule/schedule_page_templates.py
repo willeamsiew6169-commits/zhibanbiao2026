@@ -374,7 +374,7 @@ body { background-color: #f5f1fc !important; }
     display: grid;
     grid-template-columns: repeat(2, minmax(0, 1fr));
     gap: 12px;
-    align-items: start;
+    align-items: stretch;
 }
 
 .reminder-stack > .alert {
@@ -384,6 +384,13 @@ body { background-color: #f5f1fc !important; }
     overflow-wrap: anywhere;
 }
 
+.reminder-stack > .alert > h3 {
+    font-size: 20px;
+    line-height: 1.4;
+    margin: 0 0 12px;
+}
+.reminder-counts { display: flex; flex-wrap: wrap; gap: 6px 16px; }
+.reminder-counts > span { white-space: nowrap; }
 .reminder-stack > .reminder-full-width {
     grid-column: 1 / -1;
 }
@@ -716,9 +723,11 @@ html {
         <div class="alert alert-error">
             <h3 style="margin-top:0;">🔴 未安排提醒</h3>
             <div style="font-weight:700; margin-bottom:8px;">明日：{{ pending_tomorrow_label }}</div>
-            今日：<b>{{ pending_counts.today }}</b> 笔　
-            明日：<b>{{ pending_counts.tomorrow }}</b> 笔　
-            本月：<b>{{ pending_details|length }}</b> 笔
+            <div class="reminder-counts">
+                <span>今日：<b>{{ pending_counts.today }}</b> 笔</span>
+                <span>明日：<b>{{ pending_counts.tomorrow }}</b> 笔</span>
+                <span>本月：<b>{{ pending_details|length }}</b> 笔</span>
+            </div>
             <details style="margin-top:12px;">
                 <summary style="cursor:pointer;font-weight:700;">🔽 查看未安排名单（{{ pending_details|length }} 笔）</summary>
                 <div style="font-size:13px;margin:9px 0;color:#7f1d1d;">仅统计当前自然月份内的待安排报名；同一人多次报名分别列出。</div>
@@ -745,7 +754,7 @@ html {
 
         <!-- 供台报名提醒 -->
         <div class="alert alert-warning">
-            <h2 style="margin-top:0;">🌸 供台报名提醒</h2>
+            <h3>🌸 供台报名提醒</h3>
 
             {% for item in supply_alerts %}
             <div style="margin-bottom:14px;">
@@ -768,6 +777,8 @@ html {
                     </span>
                 {% endif %}
             </div>
+            {% else %}
+            <div>所选日期起的提醒范围内暂无供台安排日。</div>
             {% endfor %}
         </div>
 

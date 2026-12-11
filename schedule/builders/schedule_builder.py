@@ -2875,7 +2875,7 @@ def _validate_full_duty_before_publish(signups, rows, *, existing=()):
                 or sum(b - a for a, b in covered) != end - start):
             raise ValueError(f"22:00 全日值班报名 {sid} 有无效时间、地点、缺口或重叠；停止发布")
         if is_fixed_center(full_ids[sid]):
-            if any(place != "活动中心" for _, _, place, _ in segments):
+            if any(place != "活动中心" and not manual for _, _, place, manual in segments):
                 raise ValueError(f"22:00 全日值班报名 {sid} 与固定活动中心冲突；保留已有安排，请负责人处理")
             continue
         if fits_four_four(segments):
@@ -3170,6 +3170,55 @@ def _plan_meal_duty_gaps(target, signups, existing, additions):
 
 # Existing, unpublished assignments: append missing signup coverage only.
 # All existing assignments (including manual placements) are immutable.
+def _plan_missing_cleaning(target, signups, existing, cursor):
+    """Append only missing cleaning rows, preserving every existing assignment."""
+    active = [r for r in existing if r.get('role') == '卫生' and r.get('status') != 'cancelled']
+    occupied = {str(r.get('assigned_place') or '').replace('卫生', '') for r in active}
+    occupied.intersection_update(_CLEAN_PLACES)
+    missing = []
+    for x in signups:
+        if x.get('role') != '卫生' or x.get('status') == 'cancelled':
+            continue
+        own = [r for r in active if r.get('signup_id') == x['id']]
+        if own:
+            if _wa6_gaps(_wa6_minutes(x['start_time']), _wa6_minutes(x['end_time']),
+                         [(_wa6_minutes(r['start_time']), _wa6_minutes(r['end_time'])) for r in own]):
+                raise ValueError(f"卫生报名 {x['id']} 时间未完整覆盖，请负责人核对")
+            continue
+        missing.append(x)
+    if not missing:
+        return []
+    chosen = _choose_fair_cleaning(missing, target, cursor=cursor,
+                                  reserved={place: True for place in occupied})
+    if len(chosen) != len(missing):
+        raise ValueError("卫生补排没有足够的可用岗位，请负责人核对：" + ','.join(str(x['id']) for x in missing))
+    return [dict(signup_id=x['id'], volunteer_id=x['volunteer_id'], name=x['name'],
+                 role='卫生', shift_label='卫生', assigned_place=place+'卫生',
+                 start_time=x['start_time'], end_time=x['end_time'], remarks='自动补排卫生')
+            for x, place in chosen]
+
+
+def repair_missing_cleaning_for_publish(target):
+    with get_conn() as conn:
+        with conn.cursor(cursor_factory=RealDictCursor) as cur:
+            cur.execute("SELECT pg_advisory_xact_lock(hashtext(%s))", ('cleaning:'+str(target),))
+            cur.execute("""SELECT id, volunteer_id, name, role, start_time, end_time, status
+                FROM volunteer_schedule_signups WHERE signup_date=%s AND role='卫生'
+                AND COALESCE(status,'pending') <> 'cancelled' ORDER BY created_at,id FOR UPDATE""", (target,))
+            signups = cur.fetchall()
+            cur.execute("""SELECT signup_id, role, assigned_place, start_time, end_time, status
+                FROM volunteer_schedule_assignments WHERE assignment_date=%s AND role='卫生' FOR UPDATE""", (target,))
+            additions = _plan_missing_cleaning(target, signups, cur.fetchall(), cur)
+            for r in additions:
+                cur.execute("""INSERT INTO volunteer_schedule_assignments
+                    (signup_id,volunteer_id,name,assignment_date,role,shift_label,assigned_place,start_time,end_time,status,remarks,assignment_source,locked_by_admin)
+                    VALUES (%s,%s,%s,%s,'卫生','卫生',%s,%s,%s,'assigned','自动补排卫生','system',false)""",
+                    (r['signup_id'],r['volunteer_id'],r['name'],target,r['assigned_place'],r['start_time'],r['end_time']))
+                cur.execute("UPDATE volunteer_schedule_signups SET status='assigned', assigned_place=%s WHERE id=%s", (r['assigned_place'],r['signup_id']))
+        conn.commit()
+    return len(additions)
+
+
 def _publish_existing_2200_atomic(target, proposed_rows):
     with get_conn() as conn:
         with conn.cursor(cursor_factory=RealDictCursor) as cur:
@@ -3177,6 +3226,7 @@ def _publish_existing_2200_atomic(target, proposed_rows):
             cur.execute('SELECT is_published FROM schedule_day_flags WHERE flag_date=%s FOR UPDATE', (target,))
             if cur.fetchone()['is_published']:
                 return {'status': 'already_published', 'date': target, 'inserted': 0}
+            cur.execute("SELECT pg_advisory_xact_lock(hashtext(%s))", ("cleaning:" + str(target),))
             cur.execute("""SELECT id, volunteer_id, name, role, start_time, end_time, status
                 FROM volunteer_schedule_signups WHERE signup_date=%s
                 AND coalesce(status,'pending') <> 'cancelled' FOR UPDATE""", (target,))
@@ -3192,29 +3242,7 @@ def _publish_existing_2200_atomic(target, proposed_rows):
                 additions = _plan_meal_duty_gaps(target, signups, existing, additions)
             manual_exceptions = _validate_full_duty_before_publish(
                 signups, existing + additions, existing=existing)
-            # 卫生报名：仅当该报名完全没有现有排班时补入理论排班。
-            # 已有但不完整的卫生排班不擅自改动，拒绝发布供负责人核对。
-            for signup in signups:
-                if signup['role'] != '卫生':
-                    continue
-                sid = int(signup['id'])
-                old = [r for r in existing if r['role'] == '卫生'
-                       and r['signup_id'] is not None and int(r['signup_id']) == sid
-                       and r.get('status') != 'cancelled']
-                proposed = [r for r in proposed_rows if r.get('role') == '卫生'
-                            and r.get('signup_id') is not None and int(r['signup_id']) == sid]
-                if not proposed:
-                    raise RuntimeError(f'22:00 卫生报名 {sid} 缺少理论排班，停止发布')
-                if old:
-                    # No guesswork about manually shortened/changed cleaning periods.
-                    expected_start = _wa6_minutes(signup['start_time'])
-                    expected_end = _wa6_minutes(signup['end_time'])
-                    gaps = _wa6_gaps(expected_start, expected_end,
-                        [(_wa6_minutes(r['start_time']), _wa6_minutes(r['end_time'])) for r in old])
-                    if gaps:
-                        raise RuntimeError(f'22:00 卫生报名 {sid} 现有时间不完整，请负责人检查：{gaps}')
-                else:
-                    additions.extend(proposed)
+            additions.extend(_plan_missing_cleaning(target, signups, existing, cur))
             for row in additions:
                 sid = row.get('signup_id') or row.get('id')
                 cur.execute("""INSERT INTO volunteer_schedule_assignments

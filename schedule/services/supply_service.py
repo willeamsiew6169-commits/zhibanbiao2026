@@ -323,7 +323,7 @@ def get_supply_signup_summary(date_str):
         },
     }
 
-def load_upcoming_supply_signup_alerts(days_ahead=60, limit=2, conn=None):
+def load_upcoming_supply_signup_alerts(days_ahead=60, limit=2, conn=None, start_date=None):
     """
     读取未来初一、十五及佛诞日的供台报名提醒。
 
@@ -334,7 +334,7 @@ def load_upcoming_supply_signup_alerts(days_ahead=60, limit=2, conn=None):
     names        = 全部供台名单（保留旧页面兼容）
     """
 
-    today = malaysia_today()
+    today = start_date if start_date is not None else malaysia_today()
     end_date = today + timedelta(days=days_ahead)
 
     special_dates = _get_special_dates(today, end_date)
@@ -357,7 +357,7 @@ def load_upcoming_supply_signup_alerts(days_ahead=60, limit=2, conn=None):
 
     if conn is None:
         with get_conn() as own_conn:
-            return load_upcoming_supply_signup_alerts(days_ahead=days_ahead, limit=limit, conn=own_conn)
+            return load_upcoming_supply_signup_alerts(days_ahead=days_ahead, limit=limit, conn=own_conn, start_date=today)
     with conn.cursor(cursor_factory=RealDictCursor) as cur:
 
         cur.execute("""

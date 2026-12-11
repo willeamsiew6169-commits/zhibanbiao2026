@@ -2814,7 +2814,7 @@ def publish_schedule():
     from markupsafe import escape
     from schedule.builders.schedule_builder import (
         repair_unassigned_duty_for_date,
-        rebuild_published_cleaning_assignments,
+        repair_missing_cleaning_for_publish,
         _wa6_minutes,
         _validate_full_duty_before_publish,
     )
@@ -2850,6 +2850,11 @@ def publish_schedule():
             repair = repair_unassigned_duty_for_date(target_date)
             if repair["failed"]:
                 return failure(f"值班补排失败，报名编号：{repair['failed']}")
+
+        try:
+            repair_missing_cleaning_for_publish(target_date)
+        except ValueError as exc:
+            return failure(exc)
 
         # 统一按实际 assignments 验证，不相信报名表的 status 字段。
         signups = db_query("""

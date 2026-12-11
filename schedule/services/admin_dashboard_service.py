@@ -89,6 +89,7 @@ def load_admin_dashboard_data(mode, override_date):
             load_upcoming_supply_signup_alerts,
             days_ahead=supply_alert_days,
             conn=conn,
+            start_date=selected_date,
         )
         pending_counts, day_summary, day_flags = _timed(
             "load_schedule_admin_dashboard_data",
