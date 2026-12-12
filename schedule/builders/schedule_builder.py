@@ -591,7 +591,7 @@ def rebuild_published_cleaning_assignments(date_str):
                     VALUES (%s,%s,%s,%s,'卫生','卫生',%s,%s,%s,
                             'assigned','发布后自动安排卫生','system',false)
                 """, (x['id'], x['volunteer_id'], x['name'], date_str,
-                      place + '卫生', x['start_time'], x['end_time']))
+                      place + '卫生', *_cleaning_times(date_str, x['start_time'], x['end_time'])))
             # 先清理没有分配到的报名，再以 assignments 为准恢复状态。
             cur.execute("""
                 UPDATE volunteer_schedule_signups
@@ -2458,7 +2458,10 @@ def assign_jobs(fixed_people, signup_df, special_info, patch_mode=False, cleanin
     if cleaning_count:
         pairs = _choose_fair_cleaning(unique_cleaners[:3], target_date)
         for person, place in pairs:
-            result[place + '卫生'].append(dict(person))
+            person = dict(person)
+            a, b = _cleaning_times(target_date, person.get('start_time'), person.get('end_time'))
+            person.update(start_time=a, end_time=b, 开始时间=a, 结束时间=b)
+            result[place + '卫生'].append(person)
         # 两人共同负责楼梯、一人兼顾其他地点由名单显示层补充；
         # assignments 只保存每人一条，防止重复签到和历史统计失真。
 
@@ -3170,8 +3173,43 @@ def _plan_meal_duty_gaps(target, signups, existing, additions):
 
 # Existing, unpublished assignments: append missing signup coverage only.
 # All existing assignments (including manual placements) are immutable.
+def _cleaning_times(target, start, end):
+    """Only fill missing cleaning endpoints; never reinterpret invalid duty times."""
+    from datetime import date
+    info = get_special_day_info(date.fromisoformat(str(target)[:10])) or {}
+    defaults = ('6:00am', '8:00am') if info.get('template_type') in ('lunar_1_15', 'buddhist_festival') else ('8:00am', '10:00am')
+    def missing(value):
+        return value is None or str(value).strip().lower() in ('', 'nan', 'nat', '<na>')
+    a = defaults[0] if missing(start) else start
+    b = defaults[1] if missing(end) else end
+    if _wa6_minutes(a) >= _wa6_minutes(b):
+        raise ValueError('卫生开始时间必须早于结束时间')
+    return a, b
+
+
+def _repair_cleaning_times_locked(target, signups, existing, cur):
+    """Repair only missing endpoints in active cleaning records, within caller transaction."""
+    for row in signups:
+        if row.get('role') != '卫生' or row.get('status') == 'cancelled':
+            continue
+        a, b = _cleaning_times(target, row.get('start_time'), row.get('end_time'))
+        if (a, b) != (row.get('start_time'), row.get('end_time')):
+            cur.execute('UPDATE volunteer_schedule_signups SET start_time=%s,end_time=%s WHERE id=%s', (a,b,row['id']))
+            row.update(start_time=a,end_time=b)
+    for row in existing:
+        if row.get('role') != '卫生' or row.get('status') == 'cancelled':
+            continue
+        a, b = _cleaning_times(target, row.get('start_time'), row.get('end_time'))
+        if (a,b) != (row.get('start_time'),row.get('end_time')):
+            if row.get('locked_by_admin') or row.get('assignment_source') == 'admin':
+                raise ValueError(f"卫生人工排班 {row['id']} 缺少时间，请负责人核对")
+            cur.execute('UPDATE volunteer_schedule_assignments SET start_time=%s,end_time=%s WHERE id=%s', (a,b,row['id']))
+            row.update(start_time=a,end_time=b)
+
+
 def _plan_missing_cleaning(target, signups, existing, cursor):
     """Append only missing cleaning rows, preserving every existing assignment."""
+    _repair_cleaning_times_locked(target, signups, existing, cursor)
     active = [r for r in existing if r.get('role') == '卫生' and r.get('status') != 'cancelled']
     occupied = {str(r.get('assigned_place') or '').replace('卫生', '') for r in active}
     occupied.intersection_update(_CLEAN_PLACES)
@@ -3206,7 +3244,7 @@ def repair_missing_cleaning_for_publish(target):
                 FROM volunteer_schedule_signups WHERE signup_date=%s AND role='卫生'
                 AND COALESCE(status,'pending') <> 'cancelled' ORDER BY created_at,id FOR UPDATE""", (target,))
             signups = cur.fetchall()
-            cur.execute("""SELECT signup_id, role, assigned_place, start_time, end_time, status
+            cur.execute("""SELECT id, signup_id, role, assigned_place, start_time, end_time, status, assignment_source, locked_by_admin
                 FROM volunteer_schedule_assignments WHERE assignment_date=%s AND role='卫生' FOR UPDATE""", (target,))
             additions = _plan_missing_cleaning(target, signups, cur.fetchall(), cur)
             for r in additions:
@@ -3231,7 +3269,7 @@ def _publish_existing_2200_atomic(target, proposed_rows):
                 FROM volunteer_schedule_signups WHERE signup_date=%s
                 AND coalesce(status,'pending') <> 'cancelled' FOR UPDATE""", (target,))
             signups = cur.fetchall()
-            cur.execute("""SELECT signup_id, volunteer_id, name, role, assigned_place, start_time, end_time, status,
+            cur.execute("""SELECT id, signup_id, volunteer_id, name, role, assigned_place, start_time, end_time, status,
                        assignment_source, locked_by_admin
                 FROM volunteer_schedule_assignments WHERE assignment_date=%s FOR UPDATE""", (target,))
             existing = cur.fetchall()

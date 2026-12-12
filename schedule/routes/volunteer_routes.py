@@ -2518,7 +2518,8 @@ def volunteer_edit_signup_post(signup_id):
                     target_cleaning_date = datetime.strptime(new_date, "%Y-%m-%d").date()
                 except ValueError:
                     return "❌ 日期格式错误 / Invalid date"
-                cleaning_open, cutoff_hour, _ = cleaning_signup_window(target_cleaning_date)
+                cleaning_open, cutoff_hour, special = cleaning_signup_window(target_cleaning_date)
+                new_start, new_end = ("6:00am", "8:00am") if special else ("8:00am", "10:00am")
                 if not cleaning_open:
                     return cleaning_signup_closed_message(cutoff_hour)
 

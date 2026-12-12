@@ -1864,6 +1864,10 @@ def schedule_add():
         for role in roles:
             job_start, job_end = get_default_time_by_role(role, start_time, end_time)
 
+            if role == "卫生":
+                info = get_special_day_info(date.fromisoformat(date_text)) or {}
+                job_start, job_end = ("6:00am", "8:00am") if info.get("template_type") in ("lunar_1_15", "buddhist_festival") else ("8:00am", "10:00am")
+
             record = {
                 "日期": date_text,
                 "编号": vol_id,
