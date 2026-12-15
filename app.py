@@ -48,7 +48,7 @@ from finance_audit import finance_audit_bp
 from flask import (
     Flask, request, redirect, url_for,
     render_template_string, flash, jsonify, 
-    make_response, send_file, send_from_directory,
+    make_response, send_file, send_from_directory, get_flashed_messages,
 )
 
 from attendance_service import (
@@ -74,6 +74,7 @@ from attendance_service import (
     AUTO_SIGNOUT_DISPLAY,
     auto_signout_unfinished_today,
     get_eligible_signin_roles,
+    has_active_signup_for_role,
 )
 
 from utils import (
@@ -342,6 +343,31 @@ def delete_record(row_number: int, pin: str) -> tuple[bool, str]:
     """, (row_number,))
 
     return True, f"已删除 {name} 的这笔记录。"
+
+
+# 临时内部经书申请公告：仅成功签到且当天有效报名值班的义工。
+_BOOK_NOTICE_END = datetime(2026, 12, 28, tzinfo=ZoneInfo("Asia/Kuala_Lumpur"))
+_BOOK_NOTICE_CATEGORY = "signin_ok_book_notice"
+
+
+def _book_notice_remaining_ms(now=None):
+    now = now if now is not None else datetime.now(ZoneInfo("Asia/Kuala_Lumpur"))
+    return max(0, int((_BOOK_NOTICE_END - now).total_seconds() * 1000))
+
+
+def _can_show_book_notice(role, receipt, raw_id):
+    if role != "值班" or not _book_notice_remaining_ms() or not receipt.get("volunteer_id"):
+        return False
+    try:
+        # 不使用 attendance.signup 或正式排班作为报名凭证；
+        # 原有签到政策允许部分无报名义工签到。
+        return has_active_signup_for_role(
+            {"编号": receipt["volunteer_id"]}, raw_id, "值班"
+        )
+    except Exception:
+        # 公告查询异常不得影响已经成功写入的签到。
+        app.logger.warning("Book notice eligibility lookup failed", exc_info=True)
+        return False
 
 
 # =========================
@@ -770,7 +796,7 @@ PAGE = """
 
   {% with messages = get_flashed_messages(with_categories=true) %}
     {% for category, message in messages %}
-      {% if category == 'signin_ok' %}
+      {% if category in ('signin_ok', 'signin_ok_book_notice') %}
       <div id="signinSuccessNotice" class="card" data-vol-result role="status" aria-live="polite"
            style="background:#e8f9ee;border:3px solid #16844a;text-align:center;padding:30px 18px;">
         <div style="font-size:54px;">✅</div>
@@ -779,6 +805,84 @@ PAGE = """
         <p style="font-size:18px;color:#126b39;">{{ '感恩您的发心！无需重复签到。' if t.html_lang.startswith('zh') else 'Thank you! No need to check in again.' }}</p>
         <a class="btn-tool btn-green" href="{{ url_for('index') }}">{{ '完成／返回' if t.html_lang.startswith('zh') else 'Done / Return' }}</a>
       </div>
+      {% if category == 'signin_ok_book_notice' and book_notice_remaining_ms > 0 %}
+      <style>
+        #bookApplicationNotice{box-sizing:border-box;width:calc(100% - 32px);max-width:900px;
+          max-height:94vh;max-height:94dvh;overflow:auto;padding:0;border:4px solid #a71919;border-radius:20px;
+          background:#fff;color:#202124;box-shadow:0 16px 60px rgba(0,0,0,.45);
+          font-family:"Microsoft YaHei","PingFang SC","Noto Sans CJK SC",sans-serif;
+          font-size:clamp(24px,3vw,32px);line-height:1.55;overscroll-behavior:contain}
+        #bookApplicationNotice::backdrop{background:rgba(10,15,25,.85)}
+        #bookApplicationNotice h2{font-size:clamp(34px,4.5vw,48px);font-weight:900;text-align:center;
+          margin:0;padding:18px 12px;background:#a71919;color:#fff;line-height:1.25}
+        #bookApplicationNotice .book-notice-content{padding:22px 26px 12px}
+        #bookApplicationNotice p{margin:0 0 18px;font-weight:700;overflow-wrap:anywhere}
+        #bookApplicationNotice .book-notice-date{color:#a71919;font-weight:900;text-decoration:underline;text-underline-offset:4px}
+        #bookApplicationNotice .book-notice-warning{background:#fff3da;border:3px solid #a71919;
+          border-radius:14px;padding:16px 20px;color:#a71919;margin:0 0 8px}
+        #bookApplicationNotice .book-notice-warning h3{font-size:clamp(36px,5vw,52px);font-weight:900;margin:0 0 10px;line-height:1.2}
+        #bookApplicationNotice .book-notice-warning ul{font-size:clamp(25px,3.3vw,34px);font-weight:900;
+          padding-left:1.2em;margin:0;line-height:1.45;overflow-wrap:anywhere}
+        #bookApplicationNotice .book-notice-warning li+li{margin-top:12px}
+        #bookApplicationNotice .book-notice-footer{position:sticky;bottom:0;background:#fff;padding:10px 26px 20px}
+        #bookApplicationNotice .book-notice-close{display:block;width:100%;min-height:58px;border:2px solid #56616b;
+          border-radius:12px;background:#f0f2f4;color:#26323b;font-family:inherit;font-size:22px;font-weight:800;cursor:pointer}
+        #bookApplicationNotice .book-notice-close:focus-visible{outline:3px solid #111;outline-offset:3px}
+        #bookApplicationNotice[open].book-notice-fallback{position:fixed;inset:50% auto auto 50%;
+          transform:translate(-50%,-50%);margin:0;z-index:20000;box-shadow:0 0 0 100vmax rgba(10,15,25,.85)}
+        @media(max-width:600px){
+          #bookApplicationNotice{width:calc(100% - 12px);max-height:96vh;max-height:96dvh;border-width:3px;border-radius:16px}
+          #bookApplicationNotice h2{padding:14px 8px}
+          #bookApplicationNotice .book-notice-content{padding:16px 14px 8px}
+          #bookApplicationNotice .book-notice-warning{padding:12px 13px}
+          #bookApplicationNotice .book-notice-footer{padding:8px 14px 14px}
+        }
+        @media(max-height:650px){ #bookApplicationNotice .book-notice-footer{position:static}}
+      </style>
+      <dialog id="bookApplicationNotice" aria-labelledby="bookApplicationTitle">
+        <h2 id="bookApplicationTitle" tabindex="-1" autofocus>经书申请</h2>
+        <div class="book-notice-content">
+          <p>有意申请《金刚经》和《佛说阿弥陀经》的师兄可以在<strong class="book-notice-date">27/12/26前</strong>联系秘书处</p>
+          <div class="book-notice-warning">
+            <h3>注意：</h3>
+            <ul>
+              <li>请勿转发或宣传此申请</li>
+              <li>此申请只限有报名值班的义工</li>
+            </ul>
+          </div>
+        </div>
+        <div class="book-notice-footer">
+          <button type="button" class="book-notice-close">我已阅读，关闭</button>
+        </div>
+      </dialog>
+      <script>
+        (function(){
+          const notice = document.getElementById('bookApplicationNotice');
+          const remaining = {{ book_notice_remaining_ms|tojson }};
+          const expires = Date.now() + remaining;
+          let expiryTimer;
+          function dismiss(){
+            clearTimeout(expiryTimer);
+            if (notice.open && typeof notice.close === 'function') notice.close();
+            notice.remove();
+          }
+          function checkExpiry(){ if (Date.now() >= expires) dismiss(); }
+          notice.querySelector('.book-notice-close').addEventListener('click', dismiss);
+          notice.addEventListener('cancel', function(event){event.preventDefault();dismiss();});
+          window.addEventListener('pagehide', dismiss, {once:true});
+          window.addEventListener('pageshow', function(event){if(event.persisted) dismiss();});
+          document.addEventListener('visibilitychange', checkExpiry);
+          if (remaining <= 0) { dismiss(); return; }
+          try {
+            notice.showModal();
+          } catch (_) {
+            notice.classList.add('book-notice-fallback');
+            notice.setAttribute('open', '');
+          }
+          expiryTimer = setTimeout(dismiss, remaining);
+        })();
+      </script>
+      {% endif %}
       {% else %}
       <div {% if category == 'signin_failed' %}data-vol-result role="alert"{% endif %} class="alert {{ 'alert-success' if category == 'ok' else 'alert-danger' }}">{{ message }}</div>
       {% endif %}
@@ -2132,8 +2236,9 @@ def index():
     except Exception:
         calendar_is_open = False
 
-    return render_template_string(
+    response = make_response(render_template_string(
         PAGE,
+        book_notice_remaining_ms=_book_notice_remaining_ms(),
         calendar_is_open=calendar_is_open,
         t=get_text(),
         roles=ROLES,
@@ -2148,7 +2253,12 @@ def index():
         lunar_text=lunar_text,
         buddhist_day=buddhist_day,
         malaysia_time=malaysia_time,
-    )
+    ))
+    # 公告属于当前成功签到的响应，不允许浏览器或代理缓存复用。
+    if any(category == _BOOK_NOTICE_CATEGORY
+           for category, _ in get_flashed_messages(with_categories=True)):
+        response.headers["Cache-Control"] = "no-store, private"
+    return response
 
 @app.before_request
 def _attendance_speed_start():
@@ -2248,7 +2358,10 @@ def do_sign_in():
             if receipt.get("continuous_duty"):
                 result += "\nNo need to check in again when moving between locations in the same continuous duty shift."
             result += "\nThe system will automatically check you out at the end of your shift."
-        flash(result, "signin_ok")
+        category = (_BOOK_NOTICE_CATEGORY
+                    if _can_show_book_notice(role, receipt, volunteer_id)
+                    else "signin_ok")
+        flash(result, category)
     else:
         if get_lang() == "zh":
             error = f"签到未完成。{msg}"
