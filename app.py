@@ -74,7 +74,6 @@ from attendance_service import (
     AUTO_SIGNOUT_DISPLAY,
     auto_signout_unfinished_today,
     get_eligible_signin_roles,
-    has_active_signup_for_role,
 )
 
 from utils import (
@@ -345,7 +344,7 @@ def delete_record(row_number: int, pin: str) -> tuple[bool, str]:
     return True, f"已删除 {name} 的这笔记录。"
 
 
-# 临时内部经书申请公告：仅成功签到且当天有效报名值班的义工。
+# 临时内部经书申请公告：任何岗位成功签到后显示，不要求报名。
 _BOOK_NOTICE_END = datetime(2026, 12, 28, tzinfo=ZoneInfo("Asia/Kuala_Lumpur"))
 _BOOK_NOTICE_CATEGORY = "signin_ok_book_notice"
 
@@ -355,19 +354,9 @@ def _book_notice_remaining_ms(now=None):
     return max(0, int((_BOOK_NOTICE_END - now).total_seconds() * 1000))
 
 
-def _can_show_book_notice(role, receipt, raw_id):
-    if role != "值班" or not _book_notice_remaining_ms() or not receipt.get("volunteer_id"):
-        return False
-    try:
-        # 不使用 attendance.signup 或正式排班作为报名凭证；
-        # 原有签到政策允许部分无报名义工签到。
-        return has_active_signup_for_role(
-            {"编号": receipt["volunteer_id"]}, raw_id, "值班"
-        )
-    except Exception:
-        # 公告查询异常不得影响已经成功写入的签到。
-        app.logger.warning("Book notice eligibility lookup failed", exc_info=True)
-        return False
+def _can_show_book_notice():
+    # 仅在签到成功分支调用；不额外检查岗位、报名或排班。
+    return _book_notice_remaining_ms() > 0
 
 
 # =========================
@@ -2359,7 +2348,7 @@ def do_sign_in():
                 result += "\nNo need to check in again when moving between locations in the same continuous duty shift."
             result += "\nThe system will automatically check you out at the end of your shift."
         category = (_BOOK_NOTICE_CATEGORY
-                    if _can_show_book_notice(role, receipt, volunteer_id)
+                    if _can_show_book_notice()
                     else "signin_ok")
         flash(result, category)
     else:
