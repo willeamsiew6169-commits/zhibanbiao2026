@@ -2751,7 +2751,11 @@ def run_schedule_for_date(date_str):
 
         print("========== DEBUG ==========")
         print("排班结果数量:", len(assigned_rows))
-        print(assigned_rows[:5])
+        for row in assigned_rows:
+            if row.get("role") == "值班":
+                print(f"[duty-publish-plan] date={date_str} signup={row.get('signup_id')} "
+                      f"volunteer={row.get('volunteer_id')} {row.get('start_time')}–{row.get('end_time')} "
+                      f"{row.get('assigned_place')}", flush=True)
         print("===========================")
 
         try:

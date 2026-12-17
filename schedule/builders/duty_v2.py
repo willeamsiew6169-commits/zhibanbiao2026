@@ -106,6 +106,8 @@ def _options(person, meal_center_day=False, patch_mode=False, flexible=False):
     if flexible and not fixed and not (meal_center_day and _id(person) in MEAL_CENTER_IDS):
         # Half-hour grid, with at least 30 minutes on either side.
         for cut in range(((s + 59) // 30) * 30, e - 29, 30):
+            if cut - s < 30:
+                continue
             for first, second in (PLACES, PLACES[::-1]):
                 option = [(s, cut, first), (cut, e, second)]
                 if option not in opts:
@@ -248,6 +250,14 @@ def _score(assignments, fixed, history, existing=(), cleaning=None, meal_center_
     lunch_cost = ordinary_lunch_penalty
     if has_lunch_crowd:
         lunch_cost += (LUNCH_WINDOW[1] - LUNCH_WINDOW[0]) * lunch_moves
+    cross_penalty = sum(
+        segs not in [[(_start(person), 840, a), (840, _end(person), b)]
+                     for a, b in (PLACES, PLACES[::-1])]
+        for person, segs in assignments
+        if flexible and _start(person) <= 780 and _end(person) >= 900
+        and not is_full_duty(person) and not is_fixed_center(person, meal_center_day)
+        and not (meal_center_day and _id(person) in MEAL_CENTER_IDS)
+    )
     staffing = imbalance + 2 * lunch_cost
     if flexible:
         short_moves = sum(1 for person, segs in assignments
@@ -255,8 +265,8 @@ def _score(assignments, fixed, history, existing=(), cleaning=None, meal_center_
                           and min(b-a for a,b,_ in segs) < 60)
         # Coverage remains first. Short handovers are only preferred when
         # they improve coverage, not merely staffing ratios or history.
-        staffing = ((short_moves, staffing, changes) if busy_day or peak_people >= 4
-                    else (staffing, short_moves, changes))
+        staffing = ((short_moves, cross_penalty, staffing, changes) if busy_day or peak_people >= 4
+                    else (cross_penalty, staffing, short_moves, changes))
     if afternoon_patch:
         # Coverage first, then actual staffing; avoid unnecessary new handovers.
         return (uncovered, *preference, single_hall_penalty, meal_staffing_penalty,
@@ -449,4 +459,10 @@ def plan(people, existing=(), history=None, cleaning=None, target_date=None, *,
                         开始时间=min_to_ampm(s),结束时间=min_to_ampm(e),
                         role="值班",岗位="值班")
             result.append((shift_of(s)+place,item))
+            if target_date:
+                print(f"[duty-v2-plan] date={target_date} mode={'patch' if patch_mode else 'full'} "
+                      f"signup={person.get('signup_id', person.get('id', '-'))} "
+                      f"volunteer={_id(person)} shift={shift_of(s)} "
+                      f"{min_to_ampm(s)}–{min_to_ampm(e)} {place} "
+                      f"handover={len(segments)>1}", flush=True)
     return result
