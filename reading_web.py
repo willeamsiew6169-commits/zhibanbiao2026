@@ -263,7 +263,7 @@ def _normalize_reading_heading(value):
 def _extract_reading_heading(candidates):
     """从正文提取书名/篇章，排除表单提醒；不限制固定书名。"""
     for item in candidates:
-        value = re.sub(r"\s+", " ", str(item)).strip(" ：:【】[]-—\t")
+        value = re.sub(r"\s+", " ", str(item)).strip(" ：:-—\t")
         # 表单通知、作答说明不能作为主题。
         if not value or len(value) > 120 or any(word in value for word in
                 ("考试前", "考试后", "增强记忆", "填写", "提交", "请选择", "建议时间")):
@@ -273,7 +273,8 @@ def _extract_reading_heading(candidates):
                 r"(?:20\d{2}\s*年\s*\d{1,2}\s*月\s*\d{1,2}\s*日|\b\d{6}\b|第[一二三四五六七八九十百\d]+[册篇章集])", value):
             # 去掉材料标题前常见的说明性前缀。
             bracket = re.search(r"[【\[]([^】\]]{5,100})[】\]]", value)
-            if bracket and re.search(r"(?:20\d{2}年|\d{6}|第.+[篇章集])", bracket.group(1)):
+            if (bracket and re.search(r"(?:白话佛法|广播讲座|视频开示)", bracket.group(1))
+                    and re.search(r"(?:20\d{2}年|\d{6}|第.+[篇章集])", bracket.group(1))):
                 value = bracket.group(1).strip()
             return _normalize_reading_heading(value[:200])
         # 换书后的新书名可能不含白话佛法：须有明确「第N册第N篇」等结构。

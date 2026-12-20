@@ -133,10 +133,10 @@ def _score(assignments, fixed, history, existing=(), cleaning=None, meal_center_
     ordinary_lunch_penalty = 0
     has_lunch_crowd = False
     single_hall_penalty = 0
-    peak_people = 0
+    staffing_intervals = []
     # 10:00–16:00 同时有奇数位义工时，活动中心优先多一位。
     # 只对实际同时在岗的人数评分，不按整日报名人数。
-    edges = sorted(set(edges) | {600, *LUNCH_WINDOW, 960} | ({840, 1080} if afternoon_patch else set()))
+    edges = sorted(set(edges) | {600, *LUNCH_WINDOW, 960} | ({840, 1080} if flexible or afternoon_patch else set()))
     for s,e in zip(edges, edges[1:]):
         if s >= e:
             continue
@@ -146,13 +146,13 @@ def _score(assignments, fixed, history, existing=(), cleaning=None, meal_center_
                 counts[place] += 1
         # 只评估有人报名的时间；无任何人报名时不影响地点决策
         total = sum(counts.values())
-        peak_people = max(peak_people, total)
+        staffing_intervals.append((s, e, total))
         if total:
             if prefer_single_hall and total == 1 and not counts[PLACES[0]]:
                 single_hall_penalty += e - s
             uncovered += (e-s) * sum(n == 0 for n in counts.values())
             ordinary_lunch = not meal_activity_window and total >= 4 and LUNCH_WINDOW[0] <= s < LUNCH_WINDOW[1]
-            if (afternoon_patch or flexible) and 840 <= s < 1080:
+            if flexible and 840 <= s < 1080:
                 # Actual simultaneous staffing: odd headcount favors center.
                 desired_center = total // 2 if total == 1 else (total + 1) // 2
                 imbalance += (e-s) * abs(desired_center - counts[PLACES[1]])
@@ -168,7 +168,7 @@ def _score(assignments, fixed, history, existing=(), cleaning=None, meal_center_
                 has_lunch_crowd = True
                 target = {4: 3, 6: 4}.get(total, (total + 1) // 2)
                 ordinary_lunch_penalty += (e-s) * abs(target - counts[PLACES[1]])
-            if 600 <= s < 960:
+            if 600 <= s < (1080 if flexible else 960):
                 if total >= 3:
                     desired_center = (total + 1) // 2
                     shortfall = max(0, desired_center - counts["活动中心"])
@@ -260,19 +260,15 @@ def _score(assignments, fixed, history, existing=(), cleaning=None, meal_center_
     )
     staffing = imbalance + 2 * lunch_cost
     if flexible:
-        short_moves = sum(1 for person, segs in assignments
-                          if not is_full_duty(person) and len(segs) > 1
-                          and min(b-a for a,b,_ in segs) < 60)
-        # Coverage remains first. Short handovers are only preferred when
-        # they improve coverage, not merely staffing ratios or history.
-        staffing = ((short_moves, cross_penalty, staffing, changes) if busy_day or peak_people >= 4
-                    else (cross_penalty, staffing, short_moves, changes))
-    if afternoon_patch:
-        # Coverage first, then actual staffing; avoid unnecessary new handovers.
-        return (uncovered, *preference, single_hall_penalty, meal_staffing_penalty,
-                lunch_cost if fixed or prioritize_lunch else 0, staffing, changes,
-                shift_imbalance, shift_center_penalty, center_priority, clean_penalty,
-                day_penalty, rotation_penalty, history_penalty, midpoint_penalty)
+        short_moves = sum(
+            1 for person, segs in assignments
+            if not is_full_duty(person) and len(segs) > 1
+            and any(b-a < 60 and (busy_day or any(
+                x < b and y > a and n >= 4 for x,y,n in staffing_intervals))
+                for a,b,_ in segs))
+        # Coverage first; protect busy-day short segments, then actual staffing.
+        # Cross-shift rotation is a tie-breaker, not a reason to leave a worse ratio.
+        staffing = (short_moves, staffing, cross_penalty)
     return (uncovered, *preference, single_hall_penalty, meal_staffing_penalty,
             lunch_cost if fixed or prioritize_lunch else 0, staffing, shift_imbalance,
             shift_center_penalty, center_priority, clean_penalty, day_penalty,
@@ -375,6 +371,18 @@ def plan(people, existing=(), history=None, cleaning=None, target_date=None, *,
             fixed.append((s,e,place))
     def options_for(person):
         options = _options(person, meal_center_day, patch_mode, flexible)
+        if (patch_mode and flexible and not is_full_duty(person)
+                and not is_fixed_center(person, meal_center_day)
+                and not (meal_center_day and _id(person) in MEAL_CENTER_IDS)):
+            # Published shifts can have non-grid boundaries; consider actual gaps.
+            start, end = _start(person), _end(person)
+            if start is not None and end is not None:
+                for cut in sorted({t for a,b,_ in fixed for t in (a,b)}):
+                    if start + 30 <= cut <= end - 30:
+                        for first, second in (PLACES, PLACES[::-1]):
+                            option = [(start,cut,first),(cut,end,second)]
+                            if option not in options:
+                                options.append(option)
         if preserved:
             # 单笔补排只允许新增缺口，优先选择与本报名已有地点相容的方案。
             compatible = [segments for segments in options
@@ -464,5 +472,5 @@ def plan(people, existing=(), history=None, cleaning=None, target_date=None, *,
                       f"signup={person.get('signup_id', person.get('id', '-'))} "
                       f"volunteer={_id(person)} shift={shift_of(s)} "
                       f"{min_to_ampm(s)}–{min_to_ampm(e)} {place} "
-                      f"handover={len(segments)>1}", flush=True)
+                      f"handover={len({p for _,_,p in segments})>1}", flush=True)
     return result
