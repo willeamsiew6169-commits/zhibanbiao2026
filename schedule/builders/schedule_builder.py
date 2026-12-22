@@ -284,7 +284,7 @@ def patch_schedule_for_date(date_str, only_signup_id=None):
                         if value is None:
                             return None
 
-                        txt = str(value).strip().lower().replace(" ", "")
+                        txt = str(value).replace("：", ":").strip().lower().replace(" ", "")
 
                         if re.match(r"^\d{1,2}(am|pm)$", txt):
                             txt = txt.replace("am", ":00am").replace("pm", ":00pm")
@@ -1539,7 +1539,7 @@ def dry_run_2200_missing_assignments(target_date):
     def minutes(value):
         if value is None:
             return None
-        raw = str(value).strip().lower().replace(" ", "")
+        raw = str(value).replace("：", ":").strip().lower().replace(" ", "")
         if re.fullmatch(r"\d{1,2}(am|pm)", raw):
             raw = raw.replace("am", ":00am").replace("pm", ":00pm")
         for fmt in ("%H:%M:%S", "%H:%M", "%I:%M%p"):
@@ -1794,7 +1794,7 @@ def assign_hygiene_no_same_as_yesterday(hygiene_names, date_obj):
 def parse_time_str(t):
     if pd.isna(t):
         return None
-    s = str(t).strip()
+    s = str(t).replace("：", ":").strip()
     if not s:
         return None
     return s
@@ -1848,7 +1848,7 @@ def load_fixed_schedule():
     return buddhist_df, cleaning_df
 
 def fix_time_range(text):
-    text = fix_time_format(text)
+    text = fix_time_format(text.replace("：", ":") if isinstance(text, str) else text)
 
     # 1030-1230pm → 10:30am~12:30pm
     text = re.sub(
@@ -1869,7 +1869,7 @@ def fix_time_range_v2(text):
     10 - 2pm → 10am~2pm
     """
 
-    text = str(text)
+    text = str(text).replace("：", ":")
 
     def repl(m):
         h1 = int(m.group(1))
@@ -1898,7 +1898,7 @@ def normalize_time_range(text):
     if not text:
         return None, None
 
-    s = str(text).lower().strip()
+    s = str(text).replace("：", ":").lower().strip()
     s = s.replace("～", "~").replace("-", "~")
     s = s.replace(".", ":")
     s = re.sub(r"\s+", " ", s)
@@ -2032,7 +2032,7 @@ def normalize_job_name(job):
     return mapping.get(job, job)
 
 def parse_signup_line_multi(text):
-    text = str(text).strip()
+    text = str(text).replace("：", ":").strip()
     if not text:
         return []
 
@@ -2140,7 +2140,7 @@ def parse_signup_line_multi(text):
     return dedup
 
 def parse_signup_line(text):
-    text = str(text).strip()
+    text = str(text).replace("：", ":").strip()
     if not text:
         return None
 
@@ -2560,7 +2560,7 @@ def to_ampm_text(t):
     if pd.isna(t):
         return ""
 
-    s = str(t).strip()
+    s = str(t).replace("：", ":").strip()
     if not s:
         return ""
 
@@ -2614,7 +2614,7 @@ def format_shift_block(items):
             names.append(name)
 
     def _time_order(value):
-        value = str(value or "").strip().lower().replace(" ", "")
+        value = str(value or "").replace("：", ":").strip().lower().replace(" ", "")
         if not value:
             return (1, 0)
         if re.fullmatch(r"\d{1,2}(am|pm)", value):
@@ -2792,7 +2792,7 @@ def _wa6_minutes(value):
     from datetime import time as _time
     if isinstance(value, _time):
         return value.hour * 60 + value.minute
-    raw = str(value or '').strip().lower().replace(' ', '')
+    raw = str(value or '').replace("：", ":").strip().lower().replace(' ', '')
     if re.fullmatch(r"\d{1,2}(am|pm)", raw):
         raw = raw[:-2] + ':00' + raw[-2:]
     for fmt in ('%H:%M:%S', '%H:%M', '%I:%M%p'):
