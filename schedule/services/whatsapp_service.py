@@ -79,7 +79,7 @@ def build_whatsapp_from_assigned(date_str):
         arranged["整理佛台"].append(extra_buddha_person)
 
     template_type = special_day_info["template_type"]
-    is_lunar_day = template_type == "lunar_1_15"
+    is_big_day = template_type in ("lunar_1_15", "buddhist_festival")
 
     for r in rows:
         name = r.get("name")
@@ -110,7 +110,7 @@ def build_whatsapp_from_assigned(date_str):
         elif role == "值班":
             shift_key = str(shift or "").replace("班", "")
 
-            if shift_key == "绿" and not is_lunar_day:
+            if shift_key == "绿" and not is_big_day:
                 shift_key = "黄"
 
             if shift_key in ["绿", "橙", "黄"] and place in ["观音堂", "活动中心"]:

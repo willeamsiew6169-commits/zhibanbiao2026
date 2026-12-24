@@ -2952,8 +2952,17 @@ def volunteer_day_schedule():
                 return "role-" + cls
         return ""
     styled_lines = []
+    _after_duty_heading = False
+    _main_duty_times = {(480, 600), (600, 840), (840, 1080)}
     for _line in display_text.split("\n"):
         _cls = _line_class(_line)
+        # 只突出正式值班标题后的主时段，不改变义工个人时间。
+        if published and _after_duty_heading and _line.strip():
+            _match = interval_re.fullmatch(_line)
+            if _match and tuple(minutes_of(x) for x in _match.groups()) in _main_duty_times:
+                _cls = "duty-main-time"
+        if _line.strip():
+            _after_duty_heading = _cls == "role-duty"
         _safe = html.escape(_line)
         styled_lines.append(f'<span class="{_cls}">{_safe}</span>' if _cls else _safe)
     styled_text = Markup("\n".join(styled_lines))
@@ -3000,6 +3009,7 @@ def volunteer_day_schedule():
       .role-flower{color:#b64e80}.role-fruit{color:#46834a}
       .role-meal{color:#a6652a}.role-offering{color:#7553a0}
       .role-classroom{color:#326f9d}.role-duty{color:#b16b30}
+      .duty-main-time{color:#1565C0;font-weight:800}
       .place-temple{color:#b55c20;font-weight:800;font-size:1.08em}
       .place-center{color:#927100;font-weight:800;font-size:1.08em}
       .footer{position:fixed;right:20px;bottom:20px;z-index:1000;margin:0;display:flex}
