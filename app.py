@@ -38,7 +38,7 @@ import finance_export
 
 from psycopg2.extras import RealDictCursor
 from finance_import import finance_import_bp
-from lunar_rules import get_special_day_info
+from lunar_rules import get_special_day_info, get_scripture_limits
 from dharma_class_web import dharma_class_bp
 from schedule.schedule_web import schedule_bp
 from datetime import datetime, date, timedelta
@@ -757,6 +757,21 @@ PAGE = """
       </div>
 
   </div>
+
+    {% if scripture_limits %}
+    <section id="todayScriptureNotice" style="background:#fff8df;border:1px solid #d9b85a;border-radius:12px;padding:14px;margin:0 0 18px;text-align:left;color:#342b17;font-size:18px;line-height:1.65;overflow-wrap:anywhere;">
+      <h3 style="margin:0 0 10px;font-size:21px;color:#805600;">🙏 今日念经须知</h3>
+      {% for notice in scripture_limits %}
+      <div style="margin:10px 0;">
+        {% if not buddhist_day or (notice.name not in buddhist_day and notice.name.replace("诞辰日", "圣诞日") not in buddhist_day) or scripture_limits|length > 1 %}<strong style="font-size:18px;">{{ notice.name }}</strong>{% endif %}
+        <div><strong>礼佛大忏悔文：</strong><strong style="color:#a71919;">{{ notice.lifo }}</strong></div>
+        {% if notice.xfz %}<div><strong>小房子：</strong>{{ notice.xfz }}</div>{% endif %}
+        <small style="color:#675b42;">资料：{{ notice.source }}</small>
+      </div>
+      {% endfor %}
+      {% if scripture_limits|length > 1 %}<div style="font-weight:bold;">今日有多个特殊日子，数量不可自行叠加，请向负责人核实。</div>{% endif %}
+    </section>
+    {% endif %}
 
     <div class="summary-grid">
       <div class="summary-box stat-box-1">
@@ -2225,8 +2240,16 @@ def index():
     except Exception:
         calendar_is_open = False
 
+    # 念经须知为辅助信息，异常不阻断签到。
+    try:
+        scripture_limits = get_scripture_limits(now.date())
+    except Exception:
+        app.logger.exception("Unable to load scripture limits")
+        scripture_limits = []
+
     response = make_response(render_template_string(
         PAGE,
+        scripture_limits=scripture_limits,
         book_notice_remaining_ms=_book_notice_remaining_ms(),
         calendar_is_open=calendar_is_open,
         t=get_text(),

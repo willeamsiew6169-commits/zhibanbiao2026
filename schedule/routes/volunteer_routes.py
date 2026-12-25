@@ -16,7 +16,7 @@ from schedule.helpers import (
     build_monthly_signup_text,
 )
 
-from lunar_rules import get_special_day_info
+from lunar_rules import get_special_day_info, get_scripture_limits
 from schedule.constants import ROLE_TEXT, TIME_OPTIONS
 from schedule.services.quote_service import get_daily_dharma
 from schedule.services.settings_service import is_schedule_setting_on, current_meal_event_date, is_meal_festival_day, get_schedule_setting
@@ -434,7 +434,20 @@ def volunteer_signup_login():
             import logging
             logging.exception('Volunteer login security storage unavailable')
             error = '登录验证暂时无法使用，请稍后重试或联系负责人。'
-    return render_template_string('''<!doctype html><html lang="zh"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>义工报名身份验证</title><style>body{font-family:Arial,"Microsoft YaHei",sans-serif;background:#f0f8f1;padding:20px}.box{max-width:480px;margin:7vh auto;background:white;padding:28px;border-radius:20px;box-shadow:0 5px 24px #0001}h1{text-align:center;color:#227a4d;font-size:28px}label{display:block;margin:18px 0 8px;font-size:20px}input,button{box-sizing:border-box;font-size:23px;padding:15px;border-radius:12px}input{width:100%;border:1px solid #bbb}.row{display:flex;gap:10px}.row input{flex:1;min-width:0}.branch{background:#28a745;color:white;border:0;min-width:90px}button.submit{width:100%;background:#16834a;color:white;border:0;margin-top:24px;font-weight:bold}.error{color:#bd2636;font-size:18px}</style></head><body><main class="box"><h1>🪷 义工报名身份验证</h1><p style="text-align:center">请输入自己的编号和 PIN，验证后请选择岗位并提交报名。</p>{% if error %}<p class="error" role="alert">{{error}}</p>{% endif %}<form method="post"><label>义工编号</label><div class="row"><button class="branch" type="button" id="branchBtn" onclick="let b=document.getElementById('branch');b.value=b.value==='CHE'?'STW':'CHE';this.textContent=b.value;this.style.background=b.value==='CHE'?'#28a745':'#dc3545'">CHE</button><input type="hidden" name="branch" id="branch" value="CHE"><input name="number" inputmode="numeric" pattern="[0-9]+" autocomplete="off" required placeholder="例如：208"></div><label>个人 PIN</label><input name="pin" type="password" inputmode="numeric" autocomplete="off" required><button class="submit" type="submit">进入义工报名</button></form></main></body></html>''', error=error)
+    return render_template_string('''<!doctype html><html lang="zh"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>义工报名身份验证</title><style>body{font-family:Arial,"Microsoft YaHei",sans-serif;background:#f0f8f1;padding:20px}.box{max-width:480px;margin:7vh auto;background:white;padding:28px;border-radius:20px;box-shadow:0 5px 24px #0001}h1{text-align:center;color:#227a4d;font-size:28px}label{display:block;margin:18px 0 8px;font-size:20px}input,button{box-sizing:border-box;font-size:23px;padding:15px;border-radius:12px}input{width:100%;border:1px solid #bbb}.row{display:flex;gap:10px}.row input{flex:1;min-width:0}.branch{background:#28a745;color:white;border:0;min-width:90px}button.submit{width:100%;background:#16834a;color:white;border:0;margin-top:24px;font-weight:bold}.error{color:#bd2636;font-size:18px}</style></head><body><main class="box"><h1>🪷 义工报名身份验证</h1><p style="text-align:center">请输入自己的编号和 PIN，验证后请选择岗位并提交报名。</p>{% if error %}<p class="error" role="alert">{{error}}</p>{% endif %}<form method="post"><label>义工编号</label><div class="row"><button class="branch" type="button" id="branchBtn" onclick="let b=document.getElementById('branch');b.value=b.value==='CHE'?'STW':'CHE';this.textContent=b.value;this.style.background=b.value==='CHE'?'#28a745':'#dc3545'">CHE</button><input type="hidden" name="branch" id="branch" value="CHE"><input name="number" inputmode="numeric" pattern="[0-9]+" autocomplete="off" required placeholder="例如：208"></div><label>个人 PIN</label><input name="pin" type="password" inputmode="numeric" autocomplete="off" required><button class="submit" type="submit">进入义工报名</button></form>{% if scripture_limits %}
+    <section id="todayScriptureNotice" style="background:#fff8df;border:1px solid #d9b85a;border-radius:12px;padding:14px;margin:18px 0 0;text-align:left;color:#342b17;font-size:18px;line-height:1.65;overflow-wrap:anywhere;">
+      <h3 style="margin:0 0 10px;font-size:21px;color:#805600;">🙏 今日念经须知</h3>
+      {% for notice in scripture_limits %}
+      <div style="margin:10px 0;">
+        <strong style="font-size:18px;">{{ notice.name }}</strong>
+        <div><strong>礼佛大忏悔文：</strong><strong style="color:#a71919;">{{ notice.lifo }}</strong></div>
+        {% if notice.xfz %}<div><strong>小房子：</strong>{{ notice.xfz }}</div>{% endif %}
+        <small style="color:#675b42;">资料：{{ notice.source }}</small>
+      </div>
+      {% endfor %}
+      {% if scripture_limits|length > 1 %}<div style="font-weight:bold;">今日有多个特殊日子，数量不可自行叠加，请向负责人核实。</div>{% endif %}
+    </section>
+    {% endif %}</main></body></html>''', error=error, scripture_limits=get_scripture_limits(malaysia_today()))
 
 
 @schedule_bp.route('/volunteer/logout', methods=['POST'])
@@ -560,6 +573,7 @@ def volunteer_home():
         
     return render_template_string(
     VOLUNTEER_SIGNUP_HTML,
+    scripture_limits=get_scripture_limits(today),
     login_id=_volunteer_identity(), login_name=session.get("volunteer_signup_name", ""),
     default_date=default_date,
     schedule_label=schedule_label,

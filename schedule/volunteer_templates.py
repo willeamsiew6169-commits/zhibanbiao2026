@@ -340,6 +340,21 @@ body { background-color: #F0F8F1 !important; }
             🙏 请以最新正式值班表为准，感恩护持。
         </div>
 
+        {% if scripture_limits %}
+    <section id="todayScriptureNotice" style="background:#fff8df;border:1px solid #d9b85a;border-radius:12px;padding:14px;margin:18px 0 0;text-align:left;color:#342b17;font-size:18px;line-height:1.65;overflow-wrap:anywhere;">
+      <h3 style="margin:0 0 10px;font-size:21px;color:#805600;">🙏 今日念经须知</h3>
+      {% for notice in scripture_limits %}
+      <div style="margin:10px 0;">
+        <strong style="font-size:18px;">{{ notice.name }}</strong>
+        <div><strong>礼佛大忏悔文：</strong><strong style="color:#a71919;">{{ notice.lifo }}</strong></div>
+        {% if notice.xfz %}<div><strong>小房子：</strong>{{ notice.xfz }}</div>{% endif %}
+        <small style="color:#675b42;">资料：{{ notice.source }}</small>
+      </div>
+      {% endfor %}
+      {% if scripture_limits|length > 1 %}<div style="font-weight:bold;">今日有多个特殊日子，数量不可自行叠加，请向负责人核实。</div>{% endif %}
+    </section>
+    {% endif %}
+
         <div class="btn-row" style="margin-top:18px;">
             <a class="btn-tool btn-blue" href="/volunteer/guide">
                 📖 义工须知
