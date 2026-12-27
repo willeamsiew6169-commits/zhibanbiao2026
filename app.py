@@ -635,6 +635,11 @@ PAGE = """
     .signin-modal-choice .shift-details{display:block;font-size:17px;font-weight:600;margin-top:5px}
     .signin-modal-choice .role-action{display:block;margin-top:12px;padding:10px 12px;border-radius:12px;background:#116b39;color:#fff;font-size:19px;font-weight:900;text-align:center}
     .signin-modal-cancel{display:block;width:100%;min-height:48px;background:#fff;color:#495057;border:1px solid #8b949e;border-radius:14px;padding:11px 13px;font-size:18px;font-weight:600;cursor:pointer;margin-top:12px}
+    .signin-record-card{background:#e8f9ee;border:2px solid #16844a;border-radius:14px;padding:15px;margin:0 0 12px;color:#145b37;text-align:left;font-size:19px;line-height:1.65;overflow-wrap:anywhere}
+    .signin-record-card strong{display:block;font-size:23px;margin-bottom:5px}
+    .signin-record-row{padding:8px 0;border-top:1px solid #b9dfc7}
+    .signin-record-row b{font-size:20px}
+    .signin-modal-card .signin-modal-cancel.confirmed{background:#16834a;color:white;border-color:#16834a;font-size:21px}
     .signin-modal-cancel:hover{background:#f3f5f6}
     .signin-modal-cancel:focus-visible{outline:3px solid #68737d;outline-offset:2px}
     .vol-dialog-actions .signin-modal-cancel{background:#fff;color:#495057;border:1px solid #8b949e;font-weight:600}
@@ -1367,7 +1372,7 @@ async function lookupVolunteer() {
       const option = document.createElement('option');
       option.value = '';
       option.textContent = (pin && data.volunteer.pin_ok)
-        ? TXT.no_eligible_role
+        ? (signinReceiptState(data).records.length ? listText('已有签到记录','Attendance recorded') : TXT.no_eligible_role)
         : TXT.verify_pin_first;
       roleSelect.appendChild(option);
     }
@@ -1387,7 +1392,9 @@ async function lookupVolunteer() {
       html += `<br><hr><b style="color:#198754;">${TXT.currently_checked_in}</b>`;
     } else if (data.attendance_action === 'signin') {
       assignmentInput.value = data.current_assignment_id || '';
-      html += `<br><hr><b style="color:#0d6efd;">${TXT.currently_can_checkin}：${data.current_assignment_text || ''}</b>`;
+      if (!(data.volunteer.pin_ok && signinReceiptState(data).records.length)) {
+        html += `<br><hr><b style="color:#0d6efd;">${TXT.currently_can_checkin}：${data.current_assignment_text || ''}</b>`;
+      }
     } else if (data.attendance_action === 'completed') {
       html += `<br><hr><b style="color:#198754;">✅ ${TXT.formal_duty_finished}</b>`;
     }
@@ -1488,6 +1495,47 @@ function appendSigninShifts(button,item,cls){
     button.appendChild(detail);
   });
 }
+// 仅根据真实 attendance 记录提示，不将排班当作签到凭证。
+function signinReceiptState(data){
+  const records=Array.isArray(data.attendance_receipts)?data.attendance_receipts:[];
+  return {records,active:records.some(r=>r.active)};
+}
+function appendSigninReceipt(holder,data,hasChoices){
+  const {records,active}=signinReceiptState(data);
+  if(!records.length)return;
+  const card=document.createElement('div');card.className='signin-record-card';
+  card.setAttribute('role','status');
+  const heading=document.createElement('strong');
+  heading.textContent=active?listText('✅ 您已成功签到','✅ You are already checked in'):listText('✅ 您已有签退记录','✅ You have checked out');
+  card.appendChild(heading);
+  const name=document.createElement('div');
+  name.textContent=listText('姓名：','Name: ')+(data.volunteer.姓名||'');
+  card.appendChild(name);
+  // 在值班中的记录优先，其他历史记录保留，避免混淆多岗位或分段值班。
+  [...records].sort((a,b)=>Number(b.active)-Number(a.active)).forEach(record=>{
+    const row=document.createElement('div');row.className='signin-record-row';
+    const role=document.createElement('b');
+    role.textContent=(ROLE_LABELS[record.role]||record.role||'')+' · '+(record.active?listText('🟢 值班中','🟢 On duty'):listText('✅ 已签退','✅ Checked out'));
+    row.appendChild(role);
+    const places=(record.places||[]).filter(Boolean);
+    if(places.length){
+      const place=document.createElement('div');
+      place.textContent=listText('安排地点：','Assigned place: ')+places.join('、');
+      row.appendChild(place);
+    }
+    if(record.start_time){
+      const start=document.createElement('div');start.textContent=listText('签到时间：','Check-in: ')+formatListTime(record.start_time);row.appendChild(start);
+    }
+    if(!record.active&&record.end_time){
+      const end=document.createElement('div');end.textContent=listText('签退时间：','Check-out: ')+formatListTime(record.end_time);row.appendChild(end);
+    }
+    card.appendChild(row);
+  });
+  const note=document.createElement('div');
+  note.textContent=hasChoices?listText('已签到的岗位无需重复签到。其他岗位可在下方选择。','No need to repeat a check-in. Other roles are available below.'):listText('已有记录，无需重复签到。','Your attendance is recorded. No need to check in again.');
+  card.appendChild(note);
+  holder.appendChild(card);
+}
 function showSigninModal(data){
   if (!data || verifiedLookupKey !== currentLookupKey() || !data.volunteer.pin_ok || document.getElementById('volunteerSigninForm').dataset.volBusy) return;
   const title=document.getElementById('signinModalTitle');
@@ -1508,13 +1556,28 @@ function showSigninModal(data){
     const current=now>=start && now<end;
     return {...item,shift,shifts,index,start,current,distance:current?0:Math.abs(now-start)};
   }).sort((a,b)=>Number(b.current)-Number(a.current)||a.distance-b.distance||a.index-b.index);
+  const receipt=signinReceiptState(data);
+  const cancel=document.querySelector('#signinModalActions .signin-modal-cancel');
+  if(cancel){
+    const acknowledged=receipt.records.length>0 && !choices.length;
+    cancel.textContent=acknowledged?listText('确定','OK'):listText('暂不签到','Not now');
+    cancel.classList.toggle('confirmed',acknowledged);
+  }
+  appendSigninReceipt(content,data,choices.length>0);
   appendMissedSigninNotice(content,data);
   if (!choices.length){
     const cutoff=(data.today_assignments||[]).some(a=>a.role==='值班' && a.display_state==='cutoff');
-    title.textContent=cutoff?(LIST_LANG_ZH?'⚠️ 值班签到已截止':'⚠️ Duty check-in closed'):(LIST_LANG_ZH?'⚠️ 当前没有可签到岗位':'⚠️ No eligible roles');
+    title.textContent=receipt.records.length
+      ? (receipt.active?listText('签到状态确认','Check-in status'):listText('签退状态确认','Check-out status'))
+      : (cutoff?listText('⚠️ 值班签到已截止','⚠️ Duty check-in closed'):listText('⚠️ 当前没有可签到岗位','⚠️ No eligible roles'));
+    if(cutoff&&receipt.records.length){
+      const note=document.createElement('p');note.className='signin-missed-note';
+      note.textContent=listText('⚠️ 另有值班时段已超过签到截止时间。','⚠️ Another duty shift is closed for check-in.');
+      content.appendChild(note);
+    }
     modal.style.display='flex';return;
   }
-  title.textContent=LIST_LANG_ZH?'请选择签到岗位':'Choose a role';
+  title.textContent=receipt.records.length?listText('请选择其他签到岗位','Choose another role'):listText('请选择签到岗位','Choose a role');
   const hint=document.createElement('p');
   hint.className='signin-modal-hint';
   hint.textContent=LIST_LANG_ZH?'点击下方绿色按钮即可完成签到':'Tap a green button below to complete check-in.';
@@ -1586,6 +1649,7 @@ function renderSigninRoleButtons(data, verified) {
   holder.replaceChildren();
   const reminder=document.getElementById('signinInlineReminder');reminder.replaceChildren();
   if (!verified) return;
+  appendSigninReceipt(reminder,data,(data.eligible_roles||[]).length>0);
   appendMissedSigninNotice(reminder,data);
   const roles = (data.eligible_roles || []).map((item, index) => {
     const shifts = (data.today_assignments || []).filter(a => a.role === item.role && a.state === 'pending' && (item.role !== '值班' || (data.eligible_duty_assignment_ids || []).includes(Number(a.id))));
@@ -1610,7 +1674,7 @@ function renderSigninRoleButtons(data, verified) {
     holder.appendChild(button);
   });
   document.getElementById('signinInlineHint').hidden = !roles.length;
-  if (!roles.length) holder.textContent = TXT.no_eligible_role;
+  if (!roles.length && !signinReceiptState(data).records.length) holder.textContent = TXT.no_eligible_role;
 }
 
 function updateClock(){
@@ -2654,13 +2718,13 @@ def api_volunteer(volunteer_id):
                 """, (get_assignment_id_candidates(v, volunteer_id), today))
                 meal_signups = cur.fetchall() or []
                 cur.execute("""
-                    SELECT role, end_time FROM attendance
+                    SELECT role, start_time, end_time, remark FROM attendance
                     WHERE volunteer_id = %s AND date = %s
                     ORDER BY id DESC
                 """, (v.get('编号'), now_date_str()))
                 today_attendance_roles = cur.fetchall() or []
                 cur.execute("""
-                    select assignment_id from volunteer_attendance_logs
+                    select assignment_id, actual_place from volunteer_attendance_logs
                     where volunteer_id = %s and attendance_date = %s
                       and check_out_time is null
                     order by id desc
@@ -2668,7 +2732,7 @@ def api_volunteer(volunteer_id):
                 open_logs = cur.fetchall() or []
                 open_log = open_logs[0] if open_logs else None
                 cur.execute("""
-                    select assignment_id, remarks from volunteer_attendance_logs
+                    select assignment_id, remarks, actual_place from volunteer_attendance_logs
                     where volunteer_id = %s and attendance_date = %s
                       and check_out_time is not null and assignment_id is not null
                 """, (v.get("编号"), today))
@@ -2887,9 +2951,32 @@ def api_volunteer(volunteer_id):
             if now_my.hour * 60 + now_my.minute >= altar_cutoff:
                 eligible_roles = [item for item in eligible_roles if item["role"] != "佛台"]
 
+        # 仅 PIN 验证成功后返回真实签到状态；不增加查询、写入或改变签到资格。
+        attendance_receipts = []
+        if pin_ok:
+            from attendance_service import _assignment_ids_from_remark
+            places_by_id = {
+                int(row["assignment_id"]): str(row.get("actual_place") or "").strip()
+                for row in open_logs + completed_rows
+                if row.get("assignment_id") is not None
+            }
+            for row in today_attendance_roles:
+                places = list(dict.fromkeys(
+                    places_by_id[aid] for aid in _assignment_ids_from_remark(row.get("remark"))
+                    if places_by_id.get(aid)
+                ))
+                attendance_receipts.append({
+                    "role": row.get("role") or "",
+                    "start_time": str(row.get("start_time") or ""),
+                    "end_time": str(row.get("end_time") or ""),
+                    "active": not bool(row.get("end_time")),
+                    "places": places,
+                })
+
         return jsonify({
             "ok": True,
             "volunteer": safe_v,
+            "attendance_receipts": attendance_receipts,
             "eligible_duty_assignment_ids": valid_duty_ids,
             "eligible_roles": eligible_roles,
             "altar_cutoff_minutes": altar_cutoff,
