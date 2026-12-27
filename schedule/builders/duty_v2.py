@@ -268,7 +268,13 @@ def _score(assignments, fixed, history, existing=(), cleaning=None, meal_center_
                 for a,b,_ in segs))
         # Coverage first; protect busy-day short segments, then actual staffing.
         # Cross-shift rotation is a tie-breaker, not a reason to leave a worse ratio.
-        staffing = (short_moves, staffing, cross_penalty)
+        # Equal actual staffing must not reward unnecessary within-shift moves
+        # merely to improve historical or aggregate fairness scores.
+        within_shift_moves = sum(
+            1 for _, segs in assignments
+            for left, right in zip(segs, segs[1:])
+            if left[2] != right[2] and left[1] not in BOUNDARIES)
+        staffing = (short_moves, staffing, cross_penalty, within_shift_moves)
     return (uncovered, *preference, single_hall_penalty, meal_staffing_penalty,
             lunch_cost if fixed or prioritize_lunch else 0, staffing, shift_imbalance,
             shift_center_penalty, center_priority, clean_penalty, day_penalty,
