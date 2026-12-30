@@ -297,9 +297,6 @@ def _improve_full_duty_coverage(chosen, score, meal_center_day, fixed=(), preser
     ]
     eligible = [i for i, (person, _) in enumerate(chosen)
                 if is_full_duty(person) and not is_fixed_center(person, meal_center_day)]
-    meal_full = any(meal_center_day and _id(person) in MEAL_CENTER_IDS and is_full_duty(person)
-                    for person, _ in chosen)
-    preference_end = 1 + int(bool(patch_mode and eligible)) + int(meal_full)
 
     def compatible(option):
         return all(place == old_place or max(a, x) >= min(b, y)
@@ -320,10 +317,15 @@ def _improve_full_duty_coverage(chosen, score, meal_center_day, fixed=(), preser
 
     def standard_rank(index, option):
         value = score(replace(index, option), prioritize_lunch=True)
-        return (value[:preference_end] + value[preference_end + 1:preference_end + 3],
-                option not in _full_duty_options(),
-                value[preference_end],
-                value[preference_end + 3:])
+        # Coverage and lone-volunteer hall priority are genuine exceptions.
+        # Otherwise a standard 14:00 handover outranks staffing/fairness scores.
+        # Derive the preference count exactly as _score does (not from mode alone).
+        preference_count = int(bool(patch_mode and eligible)) + int(any(
+            meal_center_day and _id(person) in MEAL_CENTER_IDS and is_full_duty(person)
+            for person, _ in chosen))
+        single_hall = value[1 + preference_count]
+        return (value[0], single_hall, option not in _full_duty_options(), value)
+
 
     for _ in eligible:
         changed = False
