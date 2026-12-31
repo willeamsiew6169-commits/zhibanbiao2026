@@ -110,6 +110,25 @@ GROUP_TEACHERS = {
 }
 
 
+
+# DHARMA_TEACHERS_2027: use the class date, not the computer's current date.
+GROUP_TEACHERS_2027 = {
+    "低年组": ["黄丽萍", "陈映如"],
+    "高年组": ["王康芬", "许愫芩", "刘铧忆", "伍蔚枋"],
+    "少年组": ["许银铃", "方玉芬", "林臣顺", "许茹慧"],
+}
+
+
+def _dharma_teachers_for_class_date(group_name, class_date):
+    # Keep the old roster available when viewing/editing a 2026 lesson.
+    try:
+        use_new = date.fromisoformat(str(class_date)) >= date(2027, 1, 1)
+    except (ValueError, TypeError):
+        use_new = False
+    roster = GROUP_TEACHERS_2027 if use_new else GROUP_TEACHERS
+    return list(roster.get(group_name, []))
+
+
 def _audit_text(value):
     if value is None:
         return ""
@@ -1225,10 +1244,83 @@ def class_attendance():
                     selected_group_name = group["name"]
                     break
 
-            teacher_list = GROUP_TEACHERS.get(
-                selected_group_name,
-                []
+            teacher_list = _dharma_teachers_for_class_date(selected_group_name, selected_date)
+
+
+            # DHARMA_DEC2026_HIGH_BACKFILL_V2
+            # 2027 promotion was already applied. Restore the verified roster
+            # immediately before promotion ONLY for the two requested dates.
+            historical_high_roster = (
+                {
+                    32: "王敬元",
+                    33: "蘇浚深",
+                    34: "萧呈轩",
+                    35: "王敬熙",
+                    36: "陈觉豪",
+                    37: "何敬恩",
+                }
+                if selected_date in ("2026-12-20", "2026-12-26")
+                and str(selected_group_id) == "3"
+                else {}
             )
+            if historical_high_roster:
+                historical_high_ids = list(historical_high_roster)
+                cur.execute("""
+                    select id, name
+                    from dharma_students
+                    where branch = 'CHE' and id = any(%s)
+                """, (historical_high_ids,))
+                roster_check = {
+                    int(row["id"]): row["name"] for row in cur.fetchall()
+                }
+                if selected_group_name != "高年组" or roster_check != historical_high_roster:
+                    flash("旧高年组名单核对失败，已停止补点名。请联系管理员。", "bad")
+                    return redirect(url_for("dharma_class.class_home"))
+
+                # Prevent cross-group overwrites and unexpected records. Use a
+                # write lock ONLY during a save for these two historical classes.
+                if request.method == "POST":
+                    cur.execute("""
+                        lock table dharma_attendance, dharma_homework
+                        in share row exclusive mode
+                    """)
+                cur.execute("""
+                    select exists (
+                        select 1
+                        from dharma_attendance
+                        where class_date = %s and (
+                            (student_id = any(%s) and (
+                                branch is distinct from 'CHE'
+                                or group_id is distinct from 3
+                            ))
+                            or (branch = 'CHE' and group_id = 3
+                                and not (student_id = any(%s)))
+                        )
+                        union all
+                        select 1
+                        from dharma_homework
+                        where class_date = %s and (
+                            (student_id = any(%s) and (
+                                branch is distinct from 'CHE'
+                                or group_id is distinct from 3
+                            ))
+                            or (branch = 'CHE' and group_id = 3
+                                and not (student_id = any(%s)))
+                        )
+                    ) as has_conflict
+                """, (selected_date, historical_high_ids, historical_high_ids,
+                      selected_date, historical_high_ids, historical_high_ids))
+                backfill_conflict = bool(cur.fetchone()["has_conflict"])
+                if backfill_conflict:
+                    flash("该日期存在其他组别或非旧名单的点名／功课记录，已阻止保存，请先联系管理员核对。", "bad")
+                    if request.method == "POST":
+                        return redirect(url_for(
+                            "dharma_class.class_attendance",
+                            class_date=selected_date,
+                            group_id=selected_group_id
+                        ))
+                elif request.method == "GET":
+                    flash("历史补录：2026年旧高年组（6位）。请核对每位学生出席情况；没有功课资料可留空。", "good")
 
             # 按所选日期、组别查询已保存的统计；不按星期限制点名。
             cur.execute("""
@@ -1286,6 +1378,30 @@ def class_attendance():
 
                 if class_status not in ("normal", "holiday"):
                     class_status = "normal"
+
+
+                # The archived six-student roster is authoritative for these
+                # dates. Reject stale forms and incomplete attendance before
+                # any lesson, attendance or homework can be written.
+                if historical_high_roster:
+                    expected_ids = {str(sid) for sid in historical_high_roster}
+                    if len(student_ids) != len(expected_ids) or set(student_ids) != expected_ids:
+                        flash("旧名单已更新，请刷新页面后重新核对6位学生。未保存任何记录。", "bad")
+                        return redirect(url_for(
+                            "dharma_class.class_attendance",
+                            class_date=selected_date,
+                            group_id=selected_group_id
+                        ))
+                    if class_status == "normal" and any(
+                        request.form.get(f"status_{sid}") not in ("present", "absent", "late")
+                        for sid in student_ids
+                    ):
+                        flash("请为6位学生逐一选择实际出席情况。未保存任何记录。", "bad")
+                        return redirect(url_for(
+                            "dharma_class.class_attendance",
+                            class_date=selected_date,
+                            group_id=selected_group_id
+                        ))
 
                 # 正常上课不保留旧的休课原因
                 if class_status == "normal":
@@ -1760,6 +1876,9 @@ def class_attendance():
 
             if saved_lesson:
                 lesson = saved_lesson
+                saved_teacher = saved_lesson.get("teacher_name")
+                if saved_teacher and saved_teacher not in teacher_list:
+                    teacher_list.append(saved_teacher)
 
             # =========================================================
             # 读取学生和点名状态
@@ -1770,7 +1889,16 @@ def class_attendance():
 
             # selected_date 来自表单，是 YYYY-MM-DD 字符串。
             # 必须与 today.isoformat() 比较，否则今天也会误走历史名单逻辑。
-            if selected_date == today.isoformat():
+            roster_param = selected_group_id
+            attendance_group_filter = ""
+            if historical_high_roster:
+                where_sql = """
+                    where s.branch = 'CHE'
+                      and s.id = any(%s)
+                """
+                roster_param = historical_high_ids
+                attendance_group_filter = "and a.group_id = 3"
+            elif selected_date == today.isoformat():
 
                 where_sql = """
                     where
@@ -1801,7 +1929,7 @@ def class_attendance():
 
                     coalesce(
                         a.status,
-                        'present'
+                        %s
                     ) as attendance_status,
 
                     coalesce(
@@ -1815,6 +1943,7 @@ def class_attendance():
                     on a.student_id = s.id
                 and a.class_date = %s
                 and a.branch = 'CHE'
+                {attendance_group_filter}
 
                 {where_sql}
 
@@ -1822,8 +1951,9 @@ def class_attendance():
                     s.birth_year desc nulls last,
                     s.name
             """, (
+                "" if historical_high_roster else "present",
                 selected_date,
-                selected_group_id
+                roster_param
             ))
 
             students = cur.fetchall()
@@ -1918,6 +2048,9 @@ def class_attendance():
                     if student["attendance_status"] == "absent":
                         student["baihua_status"] = "absent"
                         student["scripture_status"] = "absent"
+                    elif historical_high_roster:
+                        student["baihua_status"] = ""
+                        student["scripture_status"] = ""
                     else:
                         student["baihua_status"] = "submitted_done"
                         student["scripture_status"] = "submitted_recited"

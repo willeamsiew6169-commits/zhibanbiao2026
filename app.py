@@ -628,7 +628,12 @@ PAGE = """
     .signin-modal-mask{position:fixed;inset:0;background:rgba(15,23,42,.64);z-index:10000;display:none;align-items:center;justify-content:center;padding:16px;box-sizing:border-box}
     .signin-modal-card{width:min(100%,520px);max-height:90vh;overflow-y:auto;background:white;border-radius:22px;padding:24px;box-sizing:border-box;box-shadow:0 20px 60px rgba(0,0,0,.3);color:#172033}
     .signin-modal-card h2{font-size:27px;margin:0 0 18px;text-align:center}
-    .signin-card-label{display:block;font-size:19px;font-weight:800;margin-top:12px}
+    .signin-card-label{display:block;font-size:24px;font-weight:900;margin:12px 0 8px;color:#a71919;line-height:1.4}
+    #signinModalCardNumber, .sign-home-page .sign-page #card_no{background:#fff4c2;border:3px solid #b7791f;min-height:60px;font-size:26px;box-sizing:border-box;width:100%;scroll-margin:20px}
+    #signinModalCardNumber:focus, #card_no:focus{outline:3px solid #b7791f;outline-offset:2px}
+    #signinModalCardWarning, #cardNoWarning{font-size:23px!important;font-weight:900!important;color:#a71919!important;background:#fff0df;border:2px solid #a71919;border-radius:12px;padding:12px}
+    .signin-card-needed .role-action{background:#9a4b00!important;color:white!important}
+    .signin-card-needed{border-color:#b7791f!important}
     .signin-missed-note{background:#fff4df;border:1px solid #e8bd72;border-radius:12px;padding:10px;color:#804500;font-size:16px;line-height:1.5}
     .signin-modal-hint{margin:0 0 12px;color:#245b3a;font-size:18px;font-weight:700;line-height:1.5;text-align:center}
     .signin-modal-choice{display:block;width:100%;border:2px solid #16834a;background:#e5f8ed;color:#115d35;border-radius:16px;text-align:left;padding:17px;margin:12px 0;font-size:21px;font-weight:800;cursor:pointer}
@@ -976,15 +981,15 @@ PAGE = """
             class="form-group form-col"
             id="card_no_group" style="display:none;">
 
-            <label class="form-label">
-                {{ t.card_no_duty_only }}
+            <label class="form-label signin-card-label" for="card_no">
+                {{ '① 请输入义工卡号码（必填）' if t.html_lang.startswith('zh') else '① Enter volunteer card number (required)' }}
             </label>
 
             <input
                 class="form-input"
                 type="text"
                 name="card_no"
-                id="card_no"
+                id="card_no" inputmode="numeric" autocomplete="off" aria-describedby="cardNoWarning"
                 placeholder="{{ t.card_no_duty_placeholder }}">
 
             <div id="cardNoWarning" role="alert" style="display:none;color:#b02a37;font-weight:700;margin-top:8px;">{{ '⚠️ 请先填写义工卡号' if t.html_lang.startswith('zh') else 'Please enter your volunteer card number.' }}</div>
@@ -1580,7 +1585,7 @@ function showSigninModal(data){
   title.textContent=receipt.records.length?listText('请选择其他签到岗位','Choose another role'):listText('请选择签到岗位','Choose a role');
   const hint=document.createElement('p');
   hint.className='signin-modal-hint';
-  hint.textContent=LIST_LANG_ZH?'点击下方绿色按钮即可完成签到':'Tap a green button below to complete check-in.';
+  hint.textContent=listText('值班请先填写义工卡号，再确认签到。其他岗位直接点击签到。','For duty, enter your card number first. For other roles, tap to check in.');
   content.appendChild(hint);
   const openRoles=(data.open_roles||[]);
   choices.forEach(item=>{
@@ -1605,18 +1610,33 @@ function showSigninModal(data){
     btn.appendChild(action);
     if(item.role==='值班'){
       const label=document.createElement('label');label.htmlFor='signinModalCardNumber';label.className='signin-card-label';
-      label.textContent=LIST_LANG_ZH?'义工卡号':'Volunteer card number';content.appendChild(label);
+      label.textContent=listText('① 请输入义工卡号码（必填）','① Enter volunteer card number (required)');content.appendChild(label);
       const input=document.createElement('input');input.id=label.htmlFor;input.type='text';input.className='form-input';
       input.placeholder=document.getElementById('card_no').placeholder;input.value=document.getElementById('card_no').value;
-      input.autocomplete='off';content.appendChild(input);
+      input.autocomplete='off';input.inputMode='numeric';input.setAttribute('aria-describedby','signinModalCardWarning');content.appendChild(input);
       const warning=document.createElement('p');warning.id='signinModalCardWarning';warning.className='signin-missed-note';warning.hidden=true;warning.setAttribute('role','alert');
       warning.textContent=LIST_LANG_ZH?'请先填写义工卡号':'Please enter your volunteer card number.';content.appendChild(warning);
-      input.addEventListener('input',()=>{document.getElementById('card_no').value=input.value;warning.hidden=true;});
+      btn.dataset.dutyCardAction='true';
+      input.addEventListener('input',()=>{document.getElementById('card_no').value=input.value;warning.hidden=true;warning.style.display='none';input.removeAttribute('aria-invalid');updateDutyCardActions();});
     }
     btn.addEventListener('click',()=>submitSigninRole(item));
     content.appendChild(btn);
   });
   modal.style.display='flex';
+  updateDutyCardActions();
+}
+function updateDutyCardActions(){
+  const ready=!!document.getElementById('card_no').value.trim();
+  document.querySelectorAll('[data-duty-card-action]').forEach(btn=>{
+    btn.classList.toggle('signin-card-needed',!ready);
+    btn.querySelector('.role-action').textContent=ready?listText('② 确认签到','② Confirm check-in'):listText('① 请先输入义工卡号码','① Enter card number first');
+  });
+}
+function promptDutyCard(input,warning){
+  warning.hidden=false;warning.style.display='block';
+  input.setAttribute('aria-invalid','true');
+  alert(listText('⚠️ 请先输入义工卡号码！填写后再按确认签到。','Please enter your volunteer card number before confirming check-in.'));
+  input.focus();input.scrollIntoView({block:'center'});
 }
 function submitSigninRole(item){
   if(!item)return;
@@ -1629,10 +1649,9 @@ function submitSigninRole(item){
   const card=document.getElementById('card_no');
   if(item.role==='值班'&&!card.value.trim()){
     const modalCard=document.getElementById('signinModalCardNumber');
-    if(document.getElementById('signinModal').style.display==='flex'&&modalCard){document.getElementById('signinModalCardWarning').hidden=false;modalCard.focus();return;}
+    if(document.getElementById('signinModal').style.display==='flex'&&modalCard){promptDutyCard(modalCard,document.getElementById('signinModalCardWarning'));return;}
     closeSigninModal();
-    document.getElementById('cardNoWarning').style.display='block';
-    card.focus();
+    promptDutyCard(card,document.getElementById('cardNoWarning'));
     return;
   }
   const status=document.getElementById('signinSubmitStatus');
@@ -1667,12 +1686,14 @@ function renderSigninRoleButtons(data, verified) {
     const action = document.createElement('span'); action.className='role-action';
     action.textContent = LIST_LANG_ZH ? '✅ 点击签到' : '✅ Tap to check in';
     button.appendChild(action);
+    if(item.role==='值班')button.dataset.dutyCardAction='true';
     button.addEventListener('click', () => {
       if (verifiedLookupKey !== currentLookupKey()) {alert(TXT.lookup_required_alert);return;}
       submitSigninRole(item);
     });
     holder.appendChild(button);
   });
+  updateDutyCardActions();
   document.getElementById('signinInlineHint').hidden = !roles.length;
   if (!roles.length && !signinReceiptState(data).records.length) holder.textContent = TXT.no_eligible_role;
 }
@@ -1785,8 +1806,7 @@ function quickSignIn() {
 
   const card = document.getElementById('card_no');
   if (document.getElementById('role').value === '值班' && !card.value.trim()) {
-    document.getElementById('cardNoWarning').style.display = 'block';
-    card.focus();
+    promptDutyCard(card,document.getElementById('cardNoWarning'));
     return false;
   }
   if (document.getElementById('role').value !== '值班') card.value = '';
@@ -1924,6 +1944,8 @@ window.addEventListener("load", function() {
   toggleCardNo();
   document.getElementById('card_no').addEventListener('input', function() {
     if (this.value.trim()) document.getElementById('cardNoWarning').style.display = 'none';
+    this.removeAttribute('aria-invalid');
+    updateDutyCardActions();
   });
 });
 window.addEventListener('pageshow', event => {
