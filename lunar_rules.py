@@ -122,8 +122,8 @@ SPECIAL_DAYS = {
         "setup_shifu": False,
         "remove_next_day": True,
     },
-    (12, 9): {
-        "name": "释迦摩尼佛成道日",
+    (12, 8): {
+        "name": "释迦牟尼佛成道日",
         "template_type": "buddhist_festival",
         "start_time": "06:00",
         "setup_shifu": True,
@@ -198,6 +198,10 @@ def get_special_day_info(date_obj):
     else:
         lunar_name = None
 
+    # 东方台秘书处2026年12月通知：仅本月初一、十五翌日请下供台。
+    if date_obj.strftime("%Y-%m-%d") in {"2027-01-08", "2027-01-22"} and info:
+        info = dict(info, remove_next_day=True)
+
     if info:
         result["is_special"] = True
         result["special_names"] = [info["name"]] + ([lunar_name] if lunar_name else [])
@@ -255,6 +259,11 @@ def get_scripture_limits(target_date):
     leap = bool(getattr(lunar, "isLeapMonth", False))
     notices = []
     def add(name, lifo, xfz=None, source="东方台秘书处2026年月度通知"):
+        if source == "东方台秘书处2026年月度通知" and (
+            (name in {"元旦", "元旦期间"} and "2026-12-29" <= target_date.strftime("%Y-%m-%d") <= "2027-01-03")
+            or (name == "释迦牟尼佛成道日" and target_date.strftime("%Y-%m-%d") == "2027-01-15")
+        ):
+            source = "东方台秘书处（2026年12月）"
         notices.append({"name": name, "lifo": lifo, "xfz": xfz, "source": source})
     def rule(name, count, code):
         lifo = {"元宵节": "27遍", "元旦": "27遍", "元旦期间": "21遍", "春节期间": "21遍", "除夕前一天": "21遍", "重阳节": "最多不超过63遍", "端午节": "当天最多可以念诵49遍", "中元节": "可以不超过21遍"}.get(name, f"当天可以不超过{count}遍")
