@@ -112,6 +112,15 @@ def _options(person, meal_center_day=False, patch_mode=False, flexible=False):
                 option = [(s, cut, first), (cut, e, second)]
                 if option not in opts:
                     opts.append(option)
+    # A green-to-orange handover is also a normal shift boundary.
+    if flexible and not fixed and not (meal_center_day and _id(person) in MEAL_CENTER_IDS):
+        if s < 600 < e:
+            for first, second in (PLACES, PLACES[::-1]):
+                option = [(s, 600, first), (600, e, second)]
+                if option not in opts:
+                    opts.append(option)
+                if e > 840:
+                    opts.append([(s, 600, first), (600, 840, second), (840, e, first)])
     return opts
 
 
@@ -222,12 +231,17 @@ def _score(assignments, fixed, history, existing=(), cleaning=None, meal_center_
     for person,segs in assignments:
         if _id(person) in active:
             by_id.setdefault(_id(person), []).extend(segs)
-    clean_penalty = day_penalty = 0
+    clean_penalty = day_penalty = green_rotation_penalty = 0
     for identity,segs in by_id.items():
         before = {place: sum(max(0,min(b,840)-max(a,600)) for a,b,p in segs if p == place) for place in PLACES}
         after = {place: sum(max(0,b-max(a,840)) for a,b,p in segs if p == place) for place in PLACES}
         if sum(before.values()) and sum(after.values()):
             day_penalty += sum(before[p]*after[p] for p in PLACES) / (sum(before.values())*sum(after.values()))
+        # Include separate signups and frozen published rows for the same ID.
+        # Compare adjacent shifts, not individual signup records.
+        green = {p: sum(max(0, min(b, 600)-a) for a,b,q in segs if q == p) for p in PLACES}
+        if sum(green.values()) and sum(before.values()):
+            green_rotation_penalty += sum(green[p]*before[p] for p in PLACES) / (sum(green.values())*sum(before.values()))
         clean_place = (cleaning or {}).get(identity)
         if clean_place in PLACES:
             clean_penalty += int(min(segs)[2] == clean_place)
@@ -251,8 +265,8 @@ def _score(assignments, fixed, history, existing=(), cleaning=None, meal_center_
     if has_lunch_crowd:
         lunch_cost += (LUNCH_WINDOW[1] - LUNCH_WINDOW[0]) * lunch_moves
     cross_penalty = sum(
-        segs not in [[(_start(person), 840, a), (840, _end(person), b)]
-                     for a, b in (PLACES, PLACES[::-1])]
+        not any(left[1] == 840 and left[2] != right[2]
+                for left, right in zip(segs, segs[1:]))
         for person, segs in assignments
         if flexible and _start(person) <= 780 and _end(person) >= 900
         and not is_full_duty(person) and not is_fixed_center(person, meal_center_day)
@@ -274,7 +288,7 @@ def _score(assignments, fixed, history, existing=(), cleaning=None, meal_center_
             1 for _, segs in assignments
             for left, right in zip(segs, segs[1:])
             if left[2] != right[2] and left[1] not in BOUNDARIES)
-        staffing = (short_moves, staffing, cross_penalty, within_shift_moves)
+        staffing = (short_moves, staffing, cross_penalty, within_shift_moves, green_rotation_penalty)
     return (uncovered, *preference, single_hall_penalty, meal_staffing_penalty,
             lunch_cost if fixed or prioritize_lunch else 0, staffing, shift_imbalance,
             shift_center_penalty, center_priority, clean_penalty, day_penalty,
