@@ -363,8 +363,19 @@ def sign_in(volunteer_id: str, pin: str, role: str, card_no: str = "", assignmen
     if not verify_pin_for_volunteer(volunteer, pin):
         return False, "PIN 不正确。"
 
+    return _sign_in_verified(volunteer, raw_id, role, card_no, assignment_id, receipt=receipt)
+
+
+def _sign_in_verified(volunteer, raw_id, role, card_no="", assignment_id=None, *, receipt=None):
+    """Internal business logic: callers must authenticate identity on the server first."""
+    # Preserve legacy accepted status values. Passkey boundary additionally requires 在册.
+    if volunteer.get("状态") not in ["在册", "", None]:
+        return False, "此义工状态不是在册。"
     if role not in ROLES:
         return False, "请选择正确岗位。"
+
+    if role == "值班" and not str(card_no or "").strip():
+        return False, "请先填写义工卡号。"
 
     # 其他岗位每日一次；值班按不连续的服务组分别签到。
     existing = db_query("""SELECT 1 FROM attendance WHERE date=%s AND volunteer_id=%s AND role=%s LIMIT 1""",

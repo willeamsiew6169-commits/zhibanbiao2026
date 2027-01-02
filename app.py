@@ -57,6 +57,7 @@ from attendance_service import (
     ROLES,
     role_label,
     sign_in,
+    _sign_in_verified,
     sign_out,
     find_volunteer,
     verify_pin_for_volunteer,
@@ -135,6 +136,9 @@ app.register_blueprint(hongfa_bp)
 
 from volunteer_tool_access import install as install_tool_access
 install_tool_access(app)
+
+# Passkey module has no dependency on WebAuthn at import time; default off.
+from passkey_auth import Store as PasskeyStore, enabled as passkey_enabled, install as install_passkey
 
 
 def get_today_stats():
@@ -370,6 +374,9 @@ PAGE = """
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <link rel="stylesheet" href="/static/css/volunteer-actions.css">
   <script defer src="/static/js/volunteer-actions.js"></script>
+  {% if passkey_available %}
+  <script defer src="{{ url_for('static', filename='js/passkey.js') }}"></script>
+  {% endif %}
   <title>{{ t.system_title }}</title>
 
   <link rel="stylesheet" href="{{ url_for('static', filename='css/toolbox.css') }}">
@@ -734,6 +741,9 @@ PAGE = """
           <a href="{{ url_for('set_lang', lang='en') }}">{{ t.english }}</a>
           |
           <a href="{{ url_for('change_pin_page') }}">{{ t.change_pin }}</a>
+          {% if passkey_available %}
+          <span id="pk-settings-link" hidden> | <a href="{{ url_for('passkey.settings') }}">{{ '指纹设置' if t.html_lang.startswith('zh') else 'Passkey settings' }}</a></span>
+          {% endif %}
       </div>
   </div>
 
@@ -905,6 +915,12 @@ PAGE = """
 
   <div class="card" id="signinFormCard">
     <h2 class="section-title">✅ {{ t.check_in }}</h2>
+    {% if passkey_available %}
+    <div id="pk-quick" hidden>
+      <button id="pk-quick-btn" type="button" class="btn-tool btn-success" style="width:100%;font-size:1.1rem;padding:14px;margin-bottom:8px">{{ '指纹／人脸快速签到' if t.html_lang.startswith('zh') else 'Fingerprint / Face quick check-in' }}</button>
+      <p id="pk-quick-status" role="status" aria-live="polite" style="margin:5px 0 12px"></p>
+    </div>
+    {% endif %}
 
     <form method="post" id="volunteerSigninForm" data-vol-submit
           data-vol-status="#signinSubmitStatus" data-vol-records="{{ url_for('index', attendance=1) }}#todayAttendanceList"
@@ -1541,8 +1557,8 @@ function appendSigninReceipt(holder,data,hasChoices){
   card.appendChild(note);
   holder.appendChild(card);
 }
-function showSigninModal(data){
-  if (!data || verifiedLookupKey !== currentLookupKey() || !data.volunteer.pin_ok || document.getElementById('volunteerSigninForm').dataset.volBusy) return;
+function showSigninModal(data, passkeySubmit=null){
+  if (!data || (!passkeySubmit && verifiedLookupKey !== currentLookupKey()) || !data.volunteer.pin_ok || document.getElementById('volunteerSigninForm').dataset.volBusy) return;
   const title=document.getElementById('signinModalTitle');
   const content=document.getElementById('signinModalContent');
   content.replaceChildren();
@@ -1568,6 +1584,12 @@ function showSigninModal(data){
     cancel.textContent=acknowledged?listText('确定','OK'):listText('暂不签到','Not now');
     cancel.classList.toggle('confirmed',acknowledged);
   }
+  if(passkeySubmit){
+    const identity=document.createElement('p');
+    identity.className='signin-modal-hint';
+    identity.textContent=listText('已验证义工：','Verified volunteer: ')+data.volunteer.姓名;
+    content.appendChild(identity);
+  }
   appendSigninReceipt(content,data,choices.length>0);
   appendMissedSigninNotice(content,data);
   if (!choices.length){
@@ -1589,7 +1611,7 @@ function showSigninModal(data){
   content.appendChild(hint);
   const openRoles=(data.open_roles||[]);
   choices.forEach(item=>{
-    const btn=document.createElement('button');btn.type='button';btn.className='signin-modal-choice';btn.dataset.volLock='volunteerSigninForm';
+    const btn=document.createElement('button');btn.type='button';btn.className='signin-modal-choice';if(!passkeySubmit)btn.dataset.volLock='volunteerSigninForm';
     const icons={'卫生':'🧹','佛台':'🙏','值班':'🏠','供台':'🌸','供花':'💐','供果':'🍎','膳食':'🍽️','佛学班':'📖'};
     const label=document.createElement('span');
     label.textContent=(icons[item.role]||'✅')+' '+item.label;
@@ -1619,7 +1641,7 @@ function showSigninModal(data){
       btn.dataset.dutyCardAction='true';
       input.addEventListener('input',()=>{document.getElementById('card_no').value=input.value;warning.hidden=true;warning.style.display='none';input.removeAttribute('aria-invalid');updateDutyCardActions();});
     }
-    btn.addEventListener('click',()=>submitSigninRole(item));
+    btn.addEventListener('click',()=>passkeySubmit ? passkeySubmit(item) : submitSigninRole(item));
     content.appendChild(btn);
   });
   modal.style.display='flex';
@@ -2335,6 +2357,7 @@ def index():
 
     response = make_response(render_template_string(
         PAGE,
+        passkey_available=passkey_enabled(),
         scripture_limits=scripture_limits,
         book_notice_remaining_ms=_book_notice_remaining_ms(),
         calendar_is_open=calendar_is_open,
@@ -2445,6 +2468,10 @@ def do_sign_in():
         receipt=receipt,
     )
 
+    return _finish_signin(ok, msg, receipt, response)
+
+
+def _finish_signin(ok, msg, receipt, response):
     if ok:
         if get_lang() == "zh":
             result = f"义工姓名：{receipt['name']}\n岗位：{receipt['role']}\n地点：{receipt['place']}\n签到时间：{receipt['time']}"
@@ -2692,9 +2719,13 @@ def get_member_payment(member_id):
 
 @app.route("/api/volunteer/<volunteer_id>", methods=["POST"])
 def api_volunteer(volunteer_id):
+    return _volunteer_lookup(volunteer_id)
+
+
+def _volunteer_lookup(volunteer_id, *, passkey_volunteer=None):
     try:
         auto_signout_unfinished_today()
-        v = find_volunteer(volunteer_id)
+        v = passkey_volunteer if passkey_volunteer is not None else find_volunteer(volunteer_id)
         if not v:
             return jsonify({
                 "ok": False,
@@ -2702,7 +2733,7 @@ def api_volunteer(volunteer_id):
             })
 
         pin = request.form.get("pin", "").strip()
-        pin_ok = verify_pin_for_volunteer(v, pin) if pin else False
+        pin_ok = True if passkey_volunteer is not None else (verify_pin_for_volunteer(v, pin) if pin else False)
 
         today = datetime.now(ZoneInfo("Asia/Kuala_Lumpur")).date()
 
@@ -2768,7 +2799,7 @@ def api_volunteer(volunteer_id):
                 actual_open_rows = cur.fetchall() or []
                 actual_open = actual_open_rows[0] if actual_open_rows else None
                 paid_until = None
-                if pin_ok:
+                if pin_ok and passkey_volunteer is None:
                     cur.execute("""
                         select max(end_month) as paid_until
                         from member_payments where member_id = %s
@@ -2927,7 +2958,7 @@ def api_volunteer(volunteer_id):
             "pin_ok": pin_ok,
         }
 
-        if pin_ok:
+        if pin_ok and passkey_volunteer is None:
             safe_v["电话号码"] = v.get("电话号码", "")
 
             if paid_until:
@@ -3010,6 +3041,8 @@ def api_volunteer(volunteer_id):
         })
 
     except Exception as e:
+        if passkey_volunteer is not None:
+            return jsonify({"ok": False}), 400
         print("API ERROR =", e)
         return jsonify({
             "ok": False,
@@ -3072,6 +3105,39 @@ def change_pin_page():
         flash(msg, "ok" if ok else "bad")
         return redirect(url_for("change_pin_page"))
     return render_template_string(PIN_PAGE, t=get_text())
+
+def _passkey_raw_id(volunteer):
+    # Standard CHE PIN form submits numeric portion; retain its assignment aliases.
+    canonical = str(volunteer["编号"])
+    if canonical.startswith("CHE-"):
+        alias = canonical[4:]
+        # Do not borrow schedules from a different volunteer with an exact numeric ID.
+        if alias and not db_query("SELECT 1 FROM volunteers WHERE id=%s", (alias,), fetchone=True):
+            return alias
+    return canonical
+
+
+def _passkey_lookup(volunteer):
+    return _volunteer_lookup(_passkey_raw_id(volunteer), passkey_volunteer=volunteer)
+
+
+def _passkey_signin(volunteer, role, card_no, assignment_id):
+    auto_signout_unfinished_today()
+    response = jsonify(next=url_for("index"))
+    if role == "值班" and not card_no:
+        flash("签到未完成，请先填写义工卡号。" if get_lang() == "zh" else "Check-in incomplete. Enter your volunteer card number.", "signin_failed")
+        return response
+    receipt = {}
+    ok, msg = _sign_in_verified(
+        volunteer, _passkey_raw_id(volunteer), role, card_no if role == "值班" else "",
+        assignment_id, receipt=receipt,
+    )
+    return _finish_signin(ok, msg, receipt, response)
+
+
+install_passkey(app, PasskeyStore(db_query, get_conn), verify_pin_for_volunteer,
+                _passkey_lookup, _passkey_signin, get_lang)
+
 
 if __name__ == "__main__":
     print("====================================")
